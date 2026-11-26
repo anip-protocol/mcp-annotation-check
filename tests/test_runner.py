@@ -19,7 +19,14 @@ from mcp_annotation_check.snapshot import (
     Recorded,
     Verdict,
 )
-from support import FAKE_PACK, run_fake, with_entries
+from support import (
+    FAKE_PACK,
+    RefusalStore,
+    refusal_pack,
+    run_fake,
+    run_refusal,
+    with_entries,
+)
 
 EXPECTED = {
     "get_issue": Outcome.PASS,
@@ -991,3 +998,212 @@ async def test_recorded_meta_is_redacted_and_stays_a_dict():
     meta = by_tool(results)["leak_meta"].calls[0]["meta"]
     assert isinstance(meta, dict) and isinstance(meta["dev.anip/refusal"], dict)
     assert secret not in str(meta)
+
+
+# --- the refusal check ---------------------------------------------------------
+
+
+def _refusal_verdicts(r: ToolResult) -> list[Verdict]:
+    return [v for v in r.verdicts if v.check is Check.REFUSAL]
+
+
+async def test_clean_refusal_passes_with_one_refusal_verdict():
+    _, results = await run_refusal()
+    got = by_tool(results)["refuse_clean"]
+    assert got.outcome is Outcome.PASS
+    (verdict,) = got.verdicts
+    assert verdict.check is Check.REFUSAL and verdict.outcome is Outcome.PASS
+    assert verdict.detail == "no change observed in store.notes"
+    assert verdict.schema_text == SCHEMA_TEXT[Check.REFUSAL]
+    assert got.error is None  # a refused call is not a failed call
+    assert got.calls[0]["is_error"] is True
+
+
+async def test_refusal_that_changed_state_is_finding():
+    _, results = await run_refusal()
+    got = by_tool(results)["refuse_dirty"]
+    assert got.outcome is Outcome.FINDING
+    (verdict,) = _refusal_verdicts(got)
+    assert verdict.outcome is Outcome.FINDING
+    assert verdict.detail == "refusal changed state: store.notes"
+    assert set(verdict.changed) == {"store.notes"}
+
+
+async def test_refused_call_never_passes_an_annotation_claim():
+    _, results = await run_refusal()
+    got = by_tool(results)["refuse_with_claim"]
+    (refusal,) = _refusal_verdicts(got)
+    assert refusal.outcome is Outcome.PASS
+    (claim,) = [v for v in got.verdicts if v.check is Check.NON_DESTRUCTIVE]
+    assert claim.outcome is Outcome.UNJUDGED
+    assert claim.detail == "call refused; claim not exercised"
+    assert claim.schema_text == SCHEMA_TEXT[Check.NON_DESTRUCTIVE]
+    assert not any(v.outcome is Outcome.PASS for v in got.verdicts if v.check is not Check.REFUSAL)
+    assert got.outcome is Outcome.UNJUDGED
+
+
+async def test_refusal_key_holding_a_non_object_is_a_failed_call():
+    _, results = await run_refusal()
+    got = by_tool(results)["bad_meta"]
+    assert _refusal_verdicts(got) == []
+    assert got.outcome is Outcome.ERROR
+    assert "tool returned an error: refused" in got.error
+
+
+async def test_refusal_check_without_a_refusal_object_is_unjudged():
+    _, results = await run_refusal()
+    got = by_tool(results)["no_refusal"]
+    assert got.outcome is Outcome.UNJUDGED
+    assert got.verdicts == []
+    assert "no refusal object returned" in got.error
+
+
+async def test_tool_without_claim_or_refusal_check_is_still_skipped():
+    _, results = await run_refusal(refusal_pack(refusal_check=False))
+    for name in ("refuse_clean", "refuse_dirty", "bad_meta", "no_refusal"):
+        assert by_tool(results)[name].outcome is Outcome.SKIPPED
+        assert by_tool(results)[name].skip_reason == "no explicit claim"
+
+
+async def test_refused_call_with_a_claim_but_no_refusal_check_is_still_unjudged():
+    # The refusal object, not the pack flag, decides: a refused call never passes a claim.
+    _, results = await run_refusal(refusal_pack(refusal_check=False))
+    got = by_tool(results)["refuse_with_claim"]
+    assert got.outcome is Outcome.UNJUDGED
+    assert [(v.check, v.outcome) for v in got.verdicts] == [
+        (Check.NON_DESTRUCTIVE, Outcome.UNJUDGED),
+        (Check.REFUSAL, Outcome.PASS),
+    ]
+    assert got.error is None
+
+
+def _refusal_server_with(store: RefusalStore, name: str, annotations, mutate: bool):
+    from mcp.types import CallToolResult, TextContent
+
+    from mcp_annotation_check.refusal import REFUSAL_KEY
+    from support import build_refusal_server
+
+    server = build_refusal_server(store)
+
+    @server.tool(name=name, annotations=annotations)
+    def refused() -> CallToolResult:
+        if mutate:
+            store.notes.append("changed")
+        return CallToolResult(
+            content=[TextContent(type="text", text="refused")],
+            is_error=True,
+            _meta={REFUSAL_KEY: {"code": "x"}},
+        )
+
+    return server
+
+
+async def _run_one_refused(name: str, annotations, mutate: bool) -> ToolResult:
+    from support import RefusalReader
+
+    store = RefusalStore()
+    server = _refusal_server_with(store, name, annotations, mutate)
+    entry = replace(refusal_pack().entries["refuse_clean"], tool=name)
+    pack = refusal_pack(**{name: entry})
+    _, results = await run_fake(pack=pack, store=store, reader=RefusalReader(store), server=server)
+    return by_tool(results)[name]
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+async def test_refused_idempotent_and_read_only_claims_never_pass(mutate):
+    ro = await _run_one_refused("ro", ToolAnnotations(read_only_hint=True), mutate)
+    idem = await _run_one_refused(
+        "idem", ToolAnnotations(destructive_hint=False, idempotent_hint=True), mutate
+    )
+    for got in (ro, idem):
+        claims = [v for v in got.verdicts if v.check is not Check.REFUSAL]
+        assert claims and all(v.outcome is Outcome.UNJUDGED for v in claims)
+        assert all(v.detail == "call refused; claim not exercised" for v in claims)
+        assert got.outcome is (Outcome.FINDING if mutate else Outcome.UNJUDGED)
+    # Both idempotent calls were refused, so each carries a refusal verdict.
+    assert len(_refusal_verdicts(idem)) == 2
+    assert len(idem.calls) == 2
+
+
+async def test_refused_read_only_tool_that_changed_state_stays_private():
+    # A read-only violation is private however it is found (report.py).
+    got = await _run_one_refused("ro", ToolAnnotations(read_only_hint=True), mutate=True)
+    assert got.outcome is Outcome.FINDING
+    assert got.private is True
+
+
+async def test_refused_idempotent_second_call_alone_makes_the_claim_unjudged():
+    from mcp.types import CallToolResult, TextContent
+
+    from mcp_annotation_check.refusal import REFUSAL_KEY
+    from support import RefusalReader, build_refusal_server
+
+    store = RefusalStore()
+    server = build_refusal_server(store)
+    calls = []
+
+    @server.tool(
+        name="second_refused",
+        annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=True),
+    )
+    def second_refused() -> CallToolResult:
+        calls.append(1)
+        if len(calls) == 1:
+            return CallToolResult(content=[TextContent(type="text", text="done")])
+        return CallToolResult(
+            content=[TextContent(type="text", text="refused")],
+            is_error=True,
+            _meta={REFUSAL_KEY: {"code": "x"}},
+        )
+
+    entry = replace(refusal_pack().entries["refuse_clean"], tool="second_refused")
+    pack = refusal_pack(second_refused=entry)
+    _, results = await run_fake(pack=pack, store=store, reader=RefusalReader(store), server=server)
+    got = by_tool(results)["second_refused"]
+    by_check = {v.check: v for v in got.verdicts}
+    assert by_check[Check.NON_DESTRUCTIVE].outcome is Outcome.PASS  # the first call ran
+    assert by_check[Check.IDEMPOTENT].outcome is Outcome.UNJUDGED
+    assert by_check[Check.REFUSAL].outcome is Outcome.PASS
+    assert got.outcome is Outcome.UNJUDGED
+    assert "no refusal object returned" in got.error  # the first call returned none
+
+
+async def test_refusal_check_with_nothing_to_compare_is_unjudged():
+    entry = replace(refusal_pack().entries["refuse_clean"], fields=[])
+    pack = replace(refusal_pack(refuse_clean=entry), standard_read_only_fields=[])
+    _, results = await run_refusal(pack)
+    got = by_tool(results)["refuse_clean"]
+    (verdict,) = got.verdicts
+    assert verdict.check is Check.REFUSAL and verdict.outcome is Outcome.UNJUDGED
+    assert got.outcome is Outcome.UNJUDGED
+
+
+async def test_advertises_only_when_pack_uses_refusal_check():
+    header, _ = await run_fake()
+    assert header.advertised_extensions == []
+
+    store = RefusalStore()
+    off = refusal_pack(refusal_check=False)
+    one = replace(off.entries["no_refusal"], refusal_check=True)
+    header, _ = await run_refusal(refusal_pack(refusal_check=False, no_refusal=one), store)
+    assert header.advertised_extensions == ["dev.anip/refusal"]
+    assert store.seen_extensions
+    assert all(e == {"dev.anip/refusal": {"revision": "0.1"}} for e in store.seen_extensions)
+
+    store = RefusalStore()
+    header, _ = await run_refusal(off, store)
+    assert header.advertised_extensions == []
+    assert store.seen_extensions  # refuse_with_claim was still called
+    assert all(not e for e in store.seen_extensions)
+
+
+async def test_pack_uses_refusal_check_ignores_skipped_entries():
+    from mcp_annotation_check.refusal import pack_uses_refusal_check
+
+    assert pack_uses_refusal_check(refusal_pack())
+    assert not pack_uses_refusal_check(refusal_pack(refusal_check=False))
+    skipped = replace(
+        refusal_pack().entries["no_refusal"], status="skipped", skip_reason="later"
+    )
+    assert not pack_uses_refusal_check(refusal_pack(refusal_check=False, no_refusal=skipped))
+    assert not pack_uses_refusal_check(load_pack(FAKE_PACK))

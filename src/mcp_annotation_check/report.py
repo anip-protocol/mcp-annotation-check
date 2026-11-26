@@ -83,6 +83,9 @@ class RunHeader:
     # the first call. Any problem means no tool was called and no fixture created.
     pack_problems: list[str] = field(default_factory=list)
     pack_warnings: list[str] = field(default_factory=list)
+    # The client extensions the harness advertised (identifiers): "dev.anip/refusal"
+    # exactly when the pack has an enabled entry with refusal_check.
+    advertised_extensions: list[str] = field(default_factory=list)
 
 
 def jsonable(value: Any) -> Any:
@@ -138,7 +141,8 @@ def outcome_reason(r: ToolResult) -> str | None:
     if r.outcome is Outcome.ERROR:
         return r.error
     if r.outcome is Outcome.UNJUDGED:
-        return "; ".join(v.detail for v in r.verdicts if v.outcome is Outcome.UNJUDGED) or None
+        details = "; ".join(v.detail for v in r.verdicts if v.outcome is Outcome.UNJUDGED)
+        return details or r.error
     return None
 
 
@@ -248,6 +252,7 @@ def _header_table(h: RunHeader) -> list[str]:
         ("tools/list", f"{len(h.tools_list)} tools, sha256 `{h.tools_list_sha256}`"),
         ("Read-only comparison set", ", ".join(h.standard_read_only_fields) or "none"),
         ("No-target tools", ", ".join(h.no_target_tools) or "none"),
+        ("Advertised extensions", ", ".join(h.advertised_extensions) or "none"),
     ]
     return ["| Field | Value |", "|---|---|"] + [
         f"| {name} | {_cell(value)} |" for name, value in rows

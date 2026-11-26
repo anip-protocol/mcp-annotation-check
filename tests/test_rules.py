@@ -3,6 +3,7 @@ from mcp_annotation_check.rules import (
     judge_idempotent,
     judge_non_destructive,
     judge_read_only,
+    judge_refusal,
 )
 from mcp_annotation_check.snapshot import FieldKind, FieldSpec, Outcome, Recorded
 
@@ -156,3 +157,29 @@ def test_previous_empty_string_counts_as_empty():
         rec(issue__title=""), rec(issue__title="x"), [TITLE], {"issue.title": "x"}
     )
     assert supplied.outcome is Outcome.PASS
+
+
+def test_judge_refusal_pass_and_finding():
+    assert SCHEMA_TEXT[Check.REFUSAL] == (
+        "A server that attaches a dev.anip/refusal object asserts the tool made no change."
+    )
+    clean = judge_refusal(
+        rec(issue__labels=frozenset({"c"}), issue__title="t"),
+        rec(issue__labels=frozenset({"c"}), issue__title="t"),
+        [LABELS, TITLE],
+    )
+    assert clean.check is Check.REFUSAL and clean.outcome is Outcome.PASS
+    assert clean.detail == "no change observed in issue.labels, issue.title"
+    assert clean.schema_text == SCHEMA_TEXT[Check.REFUSAL]
+    assert clean.diff == clean.changed == {}
+    dirty = judge_refusal(
+        rec(issue__labels=frozenset({"c"}), issue__title="t"),
+        rec(issue__labels=frozenset({"c", "x"}), issue__title="u"),
+        [LABELS, TITLE],
+    )
+    assert dirty.check is Check.REFUSAL and dirty.outcome is Outcome.FINDING
+    assert dirty.detail == "refusal changed state: issue.labels, issue.title"
+    assert dirty.changed == dirty.diff == {
+        "issue.labels": (frozenset({"c"}), frozenset({"c", "x"})),
+        "issue.title": ("t", "u"),
+    }

@@ -1,4 +1,5 @@
-"""The three annotation rules, each judging recorded before/after state."""
+"""The three annotation rules and the refusal rule, each judging recorded before/after
+state."""
 
 from typing import Any
 
@@ -27,13 +28,17 @@ def diff_fields(
 
 
 def _equality_verdict(
-    check: Check, before: Recorded, after: Recorded, fields: list[FieldSpec]
+    check: Check,
+    before: Recorded,
+    after: Recorded,
+    fields: list[FieldSpec],
+    finding_prefix: str = "changed",
 ) -> Verdict:
     changed = diff_fields(before, after, fields)
     warnings: list[str] = []
     if changed:
         outcome = Outcome.FINDING
-        detail = f"changed: {', '.join(changed)}"
+        detail = f"{finding_prefix}: {', '.join(changed)}"
     else:
         outcome = Outcome.PASS
         detail = f"no change observed in {_names(fields)}"
@@ -53,6 +58,13 @@ def judge_idempotent(
     after_first: Recorded, after_second: Recorded, fields: list[FieldSpec]
 ) -> Verdict:
     return _equality_verdict(Check.IDEMPOTENT, after_first, after_second, fields)
+
+
+def judge_refusal(before: Recorded, after: Recorded, fields: list[FieldSpec]) -> Verdict:
+    """A call that returned a dev.anip/refusal object: any change is a FINDING."""
+    return _equality_verdict(
+        Check.REFUSAL, before, after, fields, finding_prefix="refusal changed state"
+    )
 
 
 def judge_non_destructive(

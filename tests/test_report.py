@@ -329,3 +329,26 @@ async def test_header_says_none_without_no_target_tools(tmp_path):
     md, data, _ = await written(tmp_path)
     assert data["header"]["no_target_tools"] == []
     assert "| No-target tools | none |" in md
+
+
+async def test_header_records_advertised_extensions(tmp_path):
+    from support import run_refusal
+
+    md, data, _ = await written(tmp_path)
+    assert data["header"]["advertised_extensions"] == []
+    assert "| Advertised extensions | none |" in md
+
+    header, results = await run_refusal()
+    write_reports(header, results, tmp_path)
+    data = json.loads((tmp_path / "report.json").read_text())
+    assert data["header"]["advertised_extensions"] == ["dev.anip/refusal"]
+    md = (tmp_path / "report.md").read_text()
+    assert "| Advertised extensions | dev.anip/refusal |" in md
+    # The refusal verdict is reported like the others, with its schema text.
+    assert "#### refusal: FINDING" in md
+    assert "Result: refusal changed state: store.notes" in md
+    assert "#### non_destructive: UNJUDGED" in md
+    assert "Result: call refused; claim not exercised" in md
+    # An UNJUDGED tool with no verdict gives its error as the reason.
+    coverage_section = md.split("## Coverage", 1)[1].split("## Tools", 1)[0]
+    assert "- `no_refusal`: no refusal object returned" in coverage_section

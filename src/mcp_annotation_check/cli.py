@@ -22,6 +22,7 @@ from mcp_annotation_check.github.rest import GitHubRest
 from mcp_annotation_check.github.safety import make_before_call, preflight
 from mcp_annotation_check.pack import Pack, load_pack, pack_warnings, validate_pack
 from mcp_annotation_check.redact import redact
+from mcp_annotation_check.refusal import client_extensions
 from mcp_annotation_check.report import (
     PUBLISH_BLOCKED,
     WITHHELD,
@@ -48,11 +49,12 @@ async def _self_test(out: Path) -> tuple[RunHeader, list[ToolResult]]:
         "toolsets": [],
         "features": [],
     }
-    async with Client(build_fake_server(store)) as client:
+    pack = load_pack(FAKE_PACK)
+    async with Client(build_fake_server(store), extensions=client_extensions(pack)) as client:
         header, results = await run(
             client,
             FakeReader(store),
-            load_pack(FAKE_PACK),
+            pack,
             context,
             settle_interval_s=0.01,
             settle_timeout_s=0.5,
@@ -162,7 +164,7 @@ async def _run_github(
             "features": features,
         }
         params = server_params(args.image, toolsets, features)
-        async with Client(params) as client:
+        async with Client(params, extensions=client_extensions(pack)) as client:
             header, results = await run(
                 client,
                 GitHubReader(rest, pack.repositories),
@@ -325,7 +327,7 @@ async def _shakedown_github(args: argparse.Namespace, token: str) -> bool:
         }
         params = server_params(args.image, toolsets, features)
         return await shakedown(
-            lambda: Client(params),
+            lambda: Client(params, extensions=client_extensions(pack)),
             rest,
             GitHubReader(rest, pack.repositories),
             pack,
@@ -340,7 +342,7 @@ async def _shakedown_github(args: argparse.Namespace, token: str) -> bool:
 
 async def _list_tools(args: argparse.Namespace) -> int:
     params = server_params(args.image, _split(args.toolsets), _split(args.features))
-    async with Client(params) as client:
+    async with Client(params) as client:  # no pack, so no extension is advertised
         tools = await list_all_tools(client)
     listing = [
         {

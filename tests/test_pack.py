@@ -673,3 +673,21 @@ def test_id_like_name_declared_other_refused(tmp_path, role):
     p = write_pack(tmp_path, f"  t1:\n    arguments: {{issue_number: x}}\n    argument_roles: {{issue_number: {role}}}\n")
     with pytest.raises(PackError, match="t1: argument 'issue_number' looks like an ID"):
         load_pack(p)
+
+
+def test_refusal_check_flag_loads(tmp_path):
+    p = write_pack(
+        tmp_path,
+        "  t1:\n    refusal_check: true\n    fields: [{path: title, kind: scalar}]\n"
+        "  t2:\n    status: enabled\n",
+    )
+    pack = load_pack(p)
+    assert pack.entries["t1"].refusal_check is True
+    assert pack.entries["t2"].refusal_check is False
+
+
+@pytest.mark.parametrize("value", ["maybe", '"true"', "1", "null", "[true]"])
+def test_refusal_check_must_be_bool(tmp_path, value):
+    p = write_pack(tmp_path, f"  t1:\n    refusal_check: {value}\n")
+    with pytest.raises(PackError, match="t1: refusal_check must be true or false"):
+        load_pack(p)

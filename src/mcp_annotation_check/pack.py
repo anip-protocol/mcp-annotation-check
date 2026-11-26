@@ -25,6 +25,13 @@ Top-level keys:
       fields           list of {path, kind} (kind: collection | scalar)
       supplies         map field path -> argument name supplying that field
       custom_setup, custom_verdict, custom_reason (verdict needs reason)
+      refusal_check    true or false (default false). The tool is expected to refuse
+                       (return an error result carrying a `dev.anip/refusal` object
+                       in `_meta`), and a refusal asserts the call changed nothing.
+                       An enabled entry with it is judged even with no explicit
+                       claim, comparing its `fields`; any enabled entry with it
+                       makes the client advertise the extension. A refusal object
+                       is detected on every call, flag or not: see runner.py
 
 Content rule: no string in arguments may contain an @mention, a
 cross-repository reference or a github.com URL.
@@ -107,6 +114,7 @@ class ToolEntry:
     custom_reason: str | None = None
     repository: Literal["read", "write"] = "write"
     argument_roles: dict[str, str] = field(default_factory=dict)
+    refusal_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,6 +183,9 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
             raise PackError(f"{tool}: supplies key {path!r} is not one of the entry's fields")
         if arg not in arguments:
             raise PackError(f"{tool}: supplies value {arg!r} is not an argument name")
+    refusal_check = raw.get("refusal_check", False)
+    if not isinstance(refusal_check, bool):
+        raise PackError(f"{tool}: refusal_check must be true or false, not {refusal_check!r}")
     check_content(arguments, tool)
     entry = ToolEntry(
         tool=tool,
@@ -189,6 +200,7 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
         custom_reason=raw.get("custom_reason"),
         repository=repository,
         argument_roles=_argument_roles(raw.get("argument_roles"), tool),
+        refusal_check=refusal_check,
     )
     problems = _role_problems(entry)
     if problems:
