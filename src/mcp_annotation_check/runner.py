@@ -320,8 +320,12 @@ class _ToolCheck:
             for c in checks
         }
         # The refusal rule compares what the checks compare, or the entry's fields
-        # for an entry judged only for its refusal_check.
-        self.refusal_fields = _union(self.fields.values()) or list(entry.fields)
+        # for an entry judged only for its refusal_check. An entry with refusal_check
+        # also compares its own fields, whatever its claims compare.
+        compared = _union(self.fields.values())
+        self.refusal_fields = (
+            _union([compared, entry.fields]) if entry.refusal_check else compared or list(entry.fields)
+        )
         self.snapshot_fields = self.refusal_fields
         self.custom_verdict: Callable[..., Verdict] | None = None
         self.fixture: dict[str, Any] = {}
@@ -382,16 +386,20 @@ class _ToolCheck:
                     )
             if refused:
                 self.verdicts.append(self._judge_refusal(before, after))
-            if Check.IDEMPOTENT in self.checks:
+            if Check.IDEMPOTENT in self.checks and refused:
+                # Unjudged whatever the second call would do: a rate-limited server
+                # could perform it, so it is not made.
+                self.verdicts.append(_not_exercised(Check.IDEMPOTENT))
+            elif Check.IDEMPOTENT in self.checks:
                 step = "second call"
                 refused_second = await self._call()
                 step = "second after-snapshot"
                 after_second = await self._settled()
                 step = "judging"
-                # Judged on both calls, so either refusal leaves it unexercised.
+                # The first call was not refused here; a refused second call leaves it unexercised.
                 self.verdicts.append(
                     _not_exercised(Check.IDEMPOTENT)
-                    if refused or refused_second
+                    if refused_second
                     else self._judge(Check.IDEMPOTENT, after, after_second)
                 )
                 if refused_second:

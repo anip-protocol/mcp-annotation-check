@@ -1120,9 +1120,11 @@ async def test_refused_idempotent_and_read_only_claims_never_pass(mutate):
         assert claims and all(v.outcome is Outcome.UNJUDGED for v in claims)
         assert all(v.detail == "call refused; claim not exercised" for v in claims)
         assert got.outcome is (Outcome.FINDING if mutate else Outcome.UNJUDGED)
-    # Both idempotent calls were refused, so each carries a refusal verdict.
-    assert len(_refusal_verdicts(idem)) == 2
-    assert len(idem.calls) == 2
+    # The first call was refused: the second is never made.
+    assert len(_refusal_verdicts(idem)) == 1
+    assert len(idem.calls) == 1
+    idempotent = [v for v in idem.verdicts if v.check is Check.IDEMPOTENT]
+    assert [v.outcome for v in idempotent] == [Outcome.UNJUDGED]
 
 
 async def test_refused_read_only_tool_that_changed_state_stays_private():
@@ -1207,3 +1209,82 @@ async def test_pack_uses_refusal_check_ignores_skipped_entries():
     )
     assert not pack_uses_refusal_check(refusal_pack(refusal_check=False, no_refusal=skipped))
     assert not pack_uses_refusal_check(load_pack(FAKE_PACK))
+
+
+async def test_refused_first_call_skips_the_idempotent_second_call():
+    from mcp.types import CallToolResult, TextContent
+
+    from mcp_annotation_check.refusal import REFUSAL_KEY
+    from support import RefusalReader, build_refusal_server
+
+    store = RefusalStore()
+    server = build_refusal_server(store)
+    calls = []
+
+    @server.tool(
+        name="always_refused",
+        annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=True),
+    )
+    def always_refused() -> CallToolResult:
+        calls.append(1)
+        return CallToolResult(
+            content=[TextContent(type="text", text="refused")],
+            is_error=True,
+            _meta={REFUSAL_KEY: {"code": "rate_limited"}},
+        )
+
+    entry = replace(refusal_pack().entries["refuse_clean"], tool="always_refused")
+    pack = refusal_pack(always_refused=entry)
+    _, results = await run_fake(pack=pack, store=store, reader=RefusalReader(store), server=server)
+    got = by_tool(results)["always_refused"]
+    assert len(calls) == 1
+    by_check = {v.check: v for v in got.verdicts}
+    assert by_check[Check.IDEMPOTENT].outcome is Outcome.UNJUDGED
+    assert by_check[Check.IDEMPOTENT].detail == "call refused; claim not exercised"
+    assert got.outcome is Outcome.UNJUDGED
+
+
+async def test_read_only_claim_with_refusal_check_compares_the_entrys_own_fields():
+    from mcp.types import CallToolResult, TextContent
+
+    from mcp_annotation_check.refusal import REFUSAL_KEY
+    from support import NOTES, RefusalReader, build_refusal_server
+
+    class TwoFieldReader(RefusalReader):
+        async def snapshot(self, fields, fixture):
+            values = {NOTES.path: frozenset(enumerate(self.store.notes)), "store.other": 1}
+            return Recorded({f.path: values[f.path] for f in fields})
+
+    other = FieldSpec("store.other", FieldKind.SCALAR)
+
+    async def refusal_verdict(refusal_check: bool) -> Verdict:
+        store = RefusalStore()
+        server = build_refusal_server(store)
+
+        @server.tool(name="ro_refused", annotations=ToolAnnotations(read_only_hint=True))
+        def ro_refused() -> CallToolResult:
+            store.notes.append("changed")
+            return CallToolResult(
+                content=[TextContent(type="text", text="refused")],
+                is_error=True,
+                _meta={REFUSAL_KEY: {"code": "x"}},
+            )
+
+        entry = replace(
+            refusal_pack().entries["refuse_clean"],
+            tool="ro_refused",
+            fields=[NOTES],
+            refusal_check=refusal_check,
+        )
+        pack = replace(refusal_pack(ro_refused=entry), standard_read_only_fields=[other])
+        _, results = await run_fake(
+            pack=pack, store=store, reader=TwoFieldReader(store), server=server
+        )
+        (verdict,) = _refusal_verdicts(by_tool(results)["ro_refused"])
+        return verdict
+
+    flagged = await refusal_verdict(True)
+    assert flagged.outcome is Outcome.FINDING
+    assert "store.notes" in flagged.detail
+    # Without the flag the refusal still compares only the read-only set.
+    assert (await refusal_verdict(False)).outcome is Outcome.PASS
