@@ -26,11 +26,7 @@ from mcp_annotation_check.github.launcher import TOKEN_ENV, image_digest, server
 from mcp_annotation_check.github.reader import GitHubReader
 from mcp_annotation_check.github.rest import GitHubRest
 from mcp_annotation_check.github.safety import make_before_call, preflight
-from mcp_annotation_check.local.launcher import (
-    local_server_params,
-    render_command,
-    resolve_state_file,
-)
+from mcp_annotation_check.local.launcher import local_server_params, resolve_state_file
 from mcp_annotation_check.local.reader import LocalStateReader
 from mcp_annotation_check.pack import Pack, load_pack, pack_warnings, validate_pack
 from mcp_annotation_check.redact import redact
@@ -218,7 +214,10 @@ async def _run_local(
         "deployment": "local",
         "toolsets": [],
         "features": [],
-        "launch_command": render_command(launch, state_file),
+        # As written in the pack, never rendered: reports may be published, and the
+        # rendered command holds local absolute paths.
+        "launch_command": list(launch.command),
+        "launch_state_file": launch.state_file,
     }
     params = local_server_params(launch, state_file)
     async with Client(params, extensions=client_extensions(pack)) as client:

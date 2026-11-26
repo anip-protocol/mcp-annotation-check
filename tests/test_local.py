@@ -213,13 +213,21 @@ def test_cli_local_run_end_to_end(monkeypatch, tmp_path, capsys):
     assert header["deployment"] == "local"
     assert header["image"] is None and header["image_digest"] is None
     assert header["toolsets"] == [] and header["features"] == []
+    # As written in the pack: a published report shows no local paths.
     assert header["launch_command"] == [
-        sys.executable, "tests/data/refusing_server.py", "--state", str(state),
+        "{python}", "tests/data/refusing_server.py", "--state", "{state_file}",
     ]  # fmt: skip
+    assert header["launch_state_file"] == "refusing-server-state.json"
     assert header["advertised_extensions"] == [REFUSAL_KEY]
     dirty = next(r for r in report["results"] if r["tool"] == "refuse_dirty")
     assert dirty["calls"][0]["meta"][REFUSAL_KEY]["recoveryClass"] == "none"
     assert state.exists()
-    assert DUMMY_TOKEN not in (out / "report.md").read_text()
-    assert "Launch command" in (out / "report.md").read_text()
+    markdown = (out / "report.md").read_text()
+    for text in (markdown, (out / "report.json").read_text()):
+        assert DUMMY_TOKEN not in text
+        for path in (sys.executable, str(state), str(tmp_path), str(tmp_path.resolve())):
+            assert path not in text
+    command = '["{python}", "tests/data/refusing_server.py", "--state", "{state_file}"]'
+    assert f"| Launch command | {command} |" in markdown
+    assert "| State file | refusing-server-state.json |" in markdown
     assert "refuse_dirty: finding" in capsys.readouterr().out

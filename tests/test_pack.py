@@ -746,6 +746,12 @@ def test_github_pack_has_no_launch(tmp_path):
     assert load_pack(write_pack(tmp_path, "")).launch is None
 
 
+def test_null_launch_loads_as_github_pack(tmp_path):
+    pack = load_pack(write_pack(tmp_path, "", extra="launch: null\n"))
+    assert pack.launch is None
+    assert pack.allowlist == ["fake"]  # the GitHub sections are kept, not refused
+
+
 @pytest.mark.parametrize(
     "extra",
     ["allowlist: [octo]\n", "repositories:\n  write: octo/write-repo\n", "read_fixtures: {x: 1}\n"],

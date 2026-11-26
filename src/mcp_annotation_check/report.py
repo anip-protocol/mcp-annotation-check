@@ -10,7 +10,6 @@ is withheld both public files also carry a "do not publish" banner (ruling R18).
 import dataclasses
 import json
 import re
-import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -87,8 +86,11 @@ class RunHeader:
     # The client extensions the harness advertised (identifiers): "dev.anip/refusal"
     # exactly when the pack has an enabled entry with refusal_check.
     advertised_extensions: list[str] = field(default_factory=list)
-    # A local stdio pack's launch command as rendered (what ran); None for the others.
+    # A local stdio pack's launch command and state file as written in the pack
+    # ({python} and {state_file} unrendered, the path unresolved), so a published report
+    # shows no local paths; None for the others.
     launch_command: list[str] | None = None
+    launch_state_file: str | None = None
 
 
 def jsonable(value: Any) -> Any:
@@ -258,7 +260,10 @@ def _header_table(h: RunHeader) -> list[str]:
         ("Advertised extensions", ", ".join(h.advertised_extensions) or "none"),
     ]
     if h.launch_command is not None:
-        rows.insert(4, ("Launch command", shlex.join(h.launch_command)))
+        # As the pack's list, so the unrendered placeholders read as written.
+        rows.insert(4, ("Launch command", json.dumps(h.launch_command)))
+    if h.launch_state_file is not None:
+        rows.insert(5, ("State file", h.launch_state_file))
     return ["| Field | Value |", "|---|---|"] + [
         f"| {name} | {_cell(value)} |" for name, value in rows
     ]

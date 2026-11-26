@@ -224,6 +224,7 @@ def _header(
         pack_warnings=warnings,
         advertised_extensions=[e.identifier for e in extensions],
         launch_command=context.get("launch_command"),
+        launch_state_file=context.get("launch_state_file"),
     )
 
 
