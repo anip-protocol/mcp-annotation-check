@@ -112,6 +112,33 @@ mcp-annotation-check run --pack packs/github.yaml \
 
 After each call the harness polls until the observed state stops changing. `--settle-interval` and `--settle-timeout` control that polling.
 
+## Refusal check
+
+A tool that refuses a call (an error result with a [`dev.anip/refusal`](#refusals) object in `_meta`) asserts it made no change. Set `refusal_check: true` on a pack entry and the harness checks that: it compares the `fields` before and after the refused call and reports a `refusal` verdict (PASS, or FINDING if state changed).
+
+Run only local packs you trust: a local pack names a command to run.
+
+A local pack starts the server itself over stdio instead of using Docker, and needs no token and no network. Its `launch` block names the command, a state file the server reads and writes, and the state to write there before each tool (`{python}` is this interpreter, `{state_file}` the resolved state file; entries need `fixture:` to have the state reset first). Fields are read as `state.<key>`. Local packs allow only the `other` and `content` roles.
+
+```yaml
+launch:
+  kind: local_stdio
+  command: ["{python}", "../mcp-refusal/examples/ledger/server.py", "--state", "{state_file}"]
+  state_file: out/ledger-state.json
+  initial_state: {alice: 5000, bob: 0, dave: 100, closed: [dave]}
+```
+
+The ledger demo lives in the `mcp-refusal` repository (branch `feat/refusal-v0.1`), checked out next to this one. Install it into this venv (a dev step, not a dependency), then run the three packs, one per refusal the demo can give:
+
+```
+uv pip install --python .venv/bin/python -e ../mcp-refusal
+mcp-annotation-check run --pack packs/ledger-rate-limit.yaml --out out/ledger-rate-limit
+mcp-annotation-check run --pack packs/ledger-approval.yaml --out out/ledger-approval
+mcp-annotation-check run --pack packs/ledger-closed.yaml --out out/ledger-closed
+```
+
+Each should report `transfer` as PASS with one `refusal` verdict. The recorded runs are in [docs/verification.md](docs/verification.md#ledger-demo).
+
 ## Pack format
 
 A pack is a YAML file describing one server's tools; the full key list is in the docstring of `src/mcp_annotation_check/pack.py`, and `packs/fake.yaml` is a small example. Each enabled tool entry declares the role of every argument in the tool's input schema under `argument_roles`:
