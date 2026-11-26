@@ -216,8 +216,8 @@ async def _run_local(
         "features": [],
         # As written in the pack, never rendered: reports may be published, and the
         # rendered command holds local absolute paths.
-        "launch_command": list(launch.command),
-        "launch_state_file": launch.state_file,
+        "launch_command": [redact(c) for c in launch.command],
+        "launch_state_file": redact(launch.state_file),
     }
     params = local_server_params(launch, state_file)
     async with Client(params, extensions=client_extensions(pack)) as client:

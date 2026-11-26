@@ -231,3 +231,30 @@ def test_cli_local_run_end_to_end(monkeypatch, tmp_path, capsys):
     assert f"| Launch command | {command} |" in markdown
     assert "| State file | refusing-server-state.json |" in markdown
     assert "refuse_dirty: finding" in capsys.readouterr().out
+
+
+async def test_write_initial_state_creates_a_missing_directory(tmp_path):
+    state = tmp_path / "fresh" / "nested" / "state.json"
+    await LocalStateReader(_launch(), state).create_fixture(ENTRY, "run")
+    assert json.loads(state.read_text()) == {"alice": 100, "closed": ["carol", "dave"]}
+
+
+def test_launch_command_in_the_header_is_redacted(monkeypatch, tmp_path):
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "tests").symlink_to(REPO / "tests")
+    text = (REPO / LOCAL_PACK).read_text()
+    text = text.replace(
+        '"{python}", "tests',
+        f'"{{python}}", "-X", "note={secret}", "tests',
+    ).replace("state_file: refusing-server-state.json", f"state_file: {secret}-state.json")
+    pack = tmp_path / "pack.yaml"
+    pack.write_text(text)
+    out = tmp_path / "out"
+    assert cli.main(["run", "--pack", str(pack), "--out", str(out)]) == 0
+    for name in ("report.json", "report.md"):
+        assert secret not in (out / name).read_text()
+    header = json.loads((out / "report.json").read_text())["header"]
+    assert "[REDACTED]" in header["launch_command"][2]
+    assert header["launch_state_file"] == "[REDACTED]-state.json"
+    assert "Findings apply to this server and configuration only." in (out / "report.md").read_text()

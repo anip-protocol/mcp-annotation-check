@@ -26,6 +26,7 @@ class LocalStateReader:
     def write_initial_state(self) -> None:
         """Replace the state file with the pack's initial_state (atomically)."""
         directory = self.state_file.parent
+        directory.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=self.state_file.name, suffix=".tmp")
         try:
             with os.fdopen(fd, "w") as f:
