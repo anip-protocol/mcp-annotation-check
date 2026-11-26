@@ -933,3 +933,33 @@ async def test_finding_survives_a_failed_later_step():
     names = [r.tool for r in results]
     for name in names[names.index("replace_labels") + 1 :]:  # a refusal still stops the run
         assert by_tool(results)[name].outcome is Outcome.SKIPPED
+
+
+async def test_call_record_keeps_meta():
+    from mcp.types import CallToolResult, TextContent
+
+    from mcp_annotation_check.refusal import REFUSAL_KEY
+
+    refusal = {"code": "nope", "retryable": False}
+    store = FakeStore()
+    server = build_fake_server(store)
+
+    @server.tool(name="refuse_it", annotations=ToolAnnotations(destructive_hint=False))
+    def refuse_it(issue_id: str) -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text="refused")],
+            is_error=True,
+            _meta={REFUSAL_KEY: refusal},
+        )
+
+    pack = load_pack(FAKE_PACK)
+    entry = replace(
+        pack.entries["append_note"],
+        tool="refuse_it",
+        arguments={"issue_id": "{fixture.issue_id}"},
+        argument_roles={"issue_id": "id"},
+    )
+    pack = with_entries(pack, refuse_it=entry)
+    _, results = await run_fake(pack=pack, store=store, server=server)
+    call = by_tool(results)["refuse_it"].calls[0]
+    assert call["meta"][REFUSAL_KEY] == refusal

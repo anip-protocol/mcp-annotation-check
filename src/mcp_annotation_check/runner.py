@@ -428,7 +428,13 @@ class _ToolCheck:
         except Exception as e:
             text = self._redact(f"{type(e).__name__}: {e}")
             self.calls.append(
-                {"tool": name, "arguments": arguments, "is_error": True, "content": text}
+                {
+                    "tool": name,
+                    "arguments": arguments,
+                    "is_error": True,
+                    "content": text,
+                    "meta": {},
+                }
             )
             self.errors.append(f"call raised {text}")
             self.call_failed = True
@@ -436,7 +442,13 @@ class _ToolCheck:
         text = self._redact(_content_text(result.content))
         is_error = bool(result.is_error)
         self.calls.append(
-            {"tool": name, "arguments": arguments, "is_error": is_error, "content": text}
+            {
+                "tool": name,
+                "arguments": arguments,
+                "is_error": is_error,
+                "content": text,
+                "meta": result.meta or {},
+            }
         )
         if is_error:
             self.errors.append(f"tool returned an error: {text}")
