@@ -394,6 +394,18 @@ class _ToolCheck:
     def _redact(self, text: str) -> str:
         return redact(text, self.secrets)
 
+    def _redact_json(self, value: Any) -> Any:
+        """`value` with every string (keys and values) redacted; the shape is kept, so the
+        result is still a dict. The record is redacted: later refusal detection must use
+        the raw `result.meta`, not this record, for its dict check."""
+        if isinstance(value, dict):
+            return {self._redact(str(k)): self._redact_json(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._redact_json(v) for v in value]
+        if isinstance(value, str):
+            return self._redact(value)
+        return value
+
     def _no_change_text(self) -> str:
         """What the verdicts of a failed call observed, for its ERROR text."""
         compared = _union(self.fields[v.check] for v in self.verdicts)
@@ -447,7 +459,7 @@ class _ToolCheck:
                 "arguments": arguments,
                 "is_error": is_error,
                 "content": text,
-                "meta": result.meta or {},
+                "meta": self._redact_json(result.meta or {}),
             }
         )
         if is_error:

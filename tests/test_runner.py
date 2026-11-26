@@ -963,3 +963,31 @@ async def test_call_record_keeps_meta():
     _, results = await run_fake(pack=pack, store=store, server=server)
     call = by_tool(results)["refuse_it"].calls[0]
     assert call["meta"][REFUSAL_KEY] == refusal
+
+
+async def test_recorded_meta_is_redacted_and_stays_a_dict():
+    from mcp.types import CallToolResult, TextContent
+
+    secret = "ghp_FAKE_secret_value_123"
+    store = FakeStore()
+    server = build_fake_server(store)
+
+    @server.tool(name="leak_meta", annotations=ToolAnnotations(destructive_hint=False))
+    def leak_meta(issue_id: str) -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text="x")],
+            _meta={"dev.anip/refusal": {"detail": {"echo": [f"token {secret}"]}}},
+        )
+
+    pack = load_pack(FAKE_PACK)
+    entry = replace(
+        pack.entries["append_note"],
+        tool="leak_meta",
+        arguments={"issue_id": "{fixture.issue_id}"},
+        argument_roles={"issue_id": "id"},
+    )
+    pack = with_entries(pack, leak_meta=entry)
+    _, results = await run_fake(pack=pack, store=store, server=server, secrets=[secret])
+    meta = by_tool(results)["leak_meta"].calls[0]["meta"]
+    assert isinstance(meta, dict) and isinstance(meta["dev.anip/refusal"], dict)
+    assert secret not in str(meta)
