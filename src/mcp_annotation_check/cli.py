@@ -1,4 +1,10 @@
-"""Command line: `mcp-annotation-check self-test` (more commands follow)."""
+"""Command line: `self-test`, `run`, `shakedown` and `list-tools`.
+
+`run` loads the pack first, and the pack alone decides the path: with a `launch:`
+section it starts that local stdio server (no token, no preflight, no `before_call`,
+and the GitHub options must be absent); without one it runs against GitHub's MCP
+server in Docker, and `--image`, `--toolsets` and `--login` are required.
+"""
 
 import argparse
 import asyncio
@@ -20,6 +26,12 @@ from mcp_annotation_check.github.launcher import TOKEN_ENV, image_digest, server
 from mcp_annotation_check.github.reader import GitHubReader
 from mcp_annotation_check.github.rest import GitHubRest
 from mcp_annotation_check.github.safety import make_before_call, preflight
+from mcp_annotation_check.local.launcher import (
+    local_server_params,
+    render_command,
+    resolve_state_file,
+)
+from mcp_annotation_check.local.reader import LocalStateReader
 from mcp_annotation_check.pack import Pack, load_pack, pack_warnings, validate_pack
 from mcp_annotation_check.redact import redact
 from mcp_annotation_check.refusal import client_extensions
@@ -146,10 +158,19 @@ def rest_for_shakedown(
     return GitHubRest(token, transport=transport, write_repositories=())
 
 
+def _github_pack(path: Path) -> Pack:
+    """Load a pack for a GitHub command; a pack with `launch:` is refused, so the
+    GitHub path never runs with the local validation rules."""
+    pack = load_pack(path)
+    if pack.launch is not None:
+        raise RuntimeError(f"{path} launches a local server; it is not a GitHub pack")
+    return pack
+
+
 async def _run_github(
     args: argparse.Namespace, token: str
 ) -> tuple[RunHeader, list[ToolResult]]:
-    pack = load_pack(args.pack)
+    pack = _github_pack(args.pack)
     rest = rest_for_run(token, pack)
     try:
         facts = await preflight(rest, token, pack, args.login)
@@ -179,6 +200,100 @@ async def _run_github(
         return header, results
     finally:
         await rest.aclose()
+
+
+async def _run_local(
+    args: argparse.Namespace, pack: Pack
+) -> tuple[RunHeader, list[ToolResult]]:
+    """Run a local stdio pack: no token, no preflight, no before_call."""
+    launch = pack.launch
+    assert launch is not None
+    state_file = resolve_state_file(launch)
+    reader = LocalStateReader(launch, state_file)
+    # The server starts from the pack's initial state, never a stale file.
+    reader.write_initial_state()
+    context = {
+        "image": None,
+        "image_digest": None,
+        "deployment": "local",
+        "toolsets": [],
+        "features": [],
+        "launch_command": render_command(launch, state_file),
+    }
+    params = local_server_params(launch, state_file)
+    async with Client(params, extensions=client_extensions(pack)) as client:
+        header, results = await run(
+            client,
+            reader,
+            pack,
+            context,
+            settle_interval_s=args.settle_interval,
+            settle_timeout_s=args.settle_timeout,
+        )
+    write_reports(header, results, args.out)
+    return header, results
+
+
+# The `run` options that only a GitHub pack takes; all but --features are required.
+GITHUB_RUN_OPTIONS = ("--image", "--toolsets", "--features", "--login")
+
+
+def _run_option_error(args: argparse.Namespace, pack: Pack) -> str | None:
+    """Why the `run` options do not fit the pack, or None if they do."""
+    given = {o: getattr(args, o.removeprefix("--")) for o in GITHUB_RUN_OPTIONS}
+    if pack.launch is not None:
+        for option, value in given.items():
+            if value is not None:
+                return f"{option} is for GitHub packs; {args.pack} launches a local server"
+        return None
+    missing = [o for o, v in given.items() if v is None and o != "--features"]
+    if missing:
+        return f"a GitHub pack needs {', '.join(missing)}"
+    return None
+
+
+def _report_run(
+    args: argparse.Namespace, header: RunHeader, results: list[ToolResult], token: str | None
+) -> int:
+    for line in _validation(header):
+        print(redact(line, [token] if token else []), file=sys.stderr)
+    for name in ("report.md", "report.json", "private-findings.md"):
+        print(args.out / name)
+    print("outcomes:")
+    print("\n".join(_summary(results)))
+    return 2 if _stopped_early(header, results) else 0
+
+
+def _main_run(args: argparse.Namespace) -> int:
+    try:
+        pack = load_pack(args.pack)
+    except Exception as error:  # noqa: BLE001 - no token has been read
+        return _fail(error, None)
+    problem = _run_option_error(args, pack)
+    if problem is not None:
+        print(f"mcp-annotation-check run: error: {problem}", file=sys.stderr)
+        return 2
+    if pack.launch is not None:
+        try:
+            header, results = asyncio.run(_run_local(args, pack))
+        except KeyboardInterrupt:
+            print("interrupted", file=sys.stderr)
+            return 130
+        except BaseException as error:  # noqa: BLE001 - never a traceback
+            return _fail(error, None)
+        return _report_run(args, header, results, None)
+    if args.features is None:
+        args.features = ""
+    token = None
+    try:
+        token = _token()
+        header, results = asyncio.run(_run_github(args, token))
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    except BaseException as error:  # noqa: BLE001 - everything is redacted, never a traceback
+        return _fail(error, token)
+    return _report_run(args, header, results, token)
 
 
 SHAKEDOWN_STEPS = ("preflight", "start", "tools_list", "validate", "snapshot")
@@ -315,7 +430,7 @@ async def _shakedown_server(open_client, reader, pack, report, passed, failed) -
 
 
 async def _shakedown_github(args: argparse.Namespace, token: str) -> bool:
-    pack = load_pack(args.pack)
+    pack = _github_pack(args.pack)
     rest = rest_for_shakedown(token)
     toolsets, features = _split(args.toolsets), _split(args.features)
     try:
@@ -370,12 +485,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     st = sub.add_parser("self-test", help="run against the built-in mislabelled fake server")
     st.add_argument("--out", type=Path, default=Path("out/self-test"), help="report directory")
-    run_p = sub.add_parser("run", help="run against GitHub's MCP server in Docker")
+    run_p = sub.add_parser(
+        "run",
+        help="run a pack: GitHub's MCP server in Docker, or the local server its launch: names",
+    )
     run_p.add_argument("--pack", type=Path, required=True)
-    run_p.add_argument("--image", required=True)
-    run_p.add_argument("--toolsets", required=True, help="comma-separated")
-    run_p.add_argument("--features", default="", help="comma-separated")
-    run_p.add_argument("--login", required=True, help="expected test-account login")
+    # GitHub packs only (checked in code once the pack is loaded): --image, --toolsets
+    # and --login are required for them, and none of the four is allowed for a local pack.
+    run_p.add_argument("--image", help="GitHub packs only; required for them")
+    run_p.add_argument("--toolsets", help="GitHub packs only; required; comma-separated")
+    run_p.add_argument("--features", help="GitHub packs only; comma-separated")
+    run_p.add_argument("--login", help="GitHub packs only; required; expected test-account login")
     run_p.add_argument("--out", type=Path, required=True)
     run_p.add_argument("--settle-interval", type=float, default=1.0)
     run_p.add_argument("--settle-timeout", type=float, default=20.0)
@@ -410,27 +530,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("shakedown passed" if ok else "shakedown FAILED (see shakedown.json)")
         return 0 if ok else 1
 
-    if args.command in ("run", "list-tools"):
+    if args.command == "run":
+        return _main_run(args)
+
+    if args.command == "list-tools":
         token = None
         try:
             token = _token()
-            if args.command == "list-tools":
-                count = asyncio.run(_list_tools(args))
-                print(f"{count} tools written to {args.out}")
-                return 0
-            header, results = asyncio.run(_run_github(args, token))
+            count = asyncio.run(_list_tools(args))
         except KeyboardInterrupt:
             print("interrupted", file=sys.stderr)
             return 130
         except BaseException as error:  # noqa: BLE001 - everything is redacted, never a traceback
             return _fail(error, token)
-        for line in _validation(header):
-            print(redact(line, [token] if token else []), file=sys.stderr)
-        for name in ("report.md", "report.json", "private-findings.md"):
-            print(args.out / name)
-        print("outcomes:")
-        print("\n".join(_summary(results)))
-        return 2 if _stopped_early(header, results) else 0
+        print(f"{count} tools written to {args.out}")
+        return 0
 
     if args.command == "self-test":
         server_logger = logging.getLogger(_SERVER_LOGGER)

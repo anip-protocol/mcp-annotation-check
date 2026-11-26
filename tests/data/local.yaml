@@ -1,0 +1,32 @@
+# A local stdio pack for tests/data/refusing_server.py. Paths are relative to the
+# current directory: tests run it from a temporary directory (see tests/test_local.py).
+server: refusing-server
+version: "0"
+launch:
+  kind: local_stdio
+  command: ["{python}", "tests/data/refusing_server.py", "--state", "{state_file}"]
+  state_file: refusing-server-state.json
+  initial_state: {alice: 100, bob: 50, closed: [carol]}
+standard_read_only_fields:
+  - {path: state.alice, kind: scalar}
+  - {path: state.bob, kind: scalar}
+  - {path: state.closed, kind: collection}
+tools:
+  refuse_clean:
+    fixture: state
+    refusal_check: true
+    argument_roles: {from_account: other, to_account: other, amount: other}
+    arguments: {from_account: alice, to_account: carol, amount: 10}
+    fields:
+      - {path: state.alice, kind: scalar}
+      - {path: state.bob, kind: scalar}
+      - {path: state.closed, kind: collection}
+  refuse_dirty:
+    fixture: state
+    refusal_check: true
+    argument_roles: {from_account: other, to_account: other, amount: other}
+    arguments: {from_account: alice, to_account: carol, amount: 10}
+    fields:
+      - {path: state.alice, kind: scalar}
+      - {path: state.bob, kind: scalar}
+      - {path: state.closed, kind: collection}

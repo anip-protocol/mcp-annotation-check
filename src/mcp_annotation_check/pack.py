@@ -33,8 +33,33 @@ Top-level keys:
                        makes the client advertise the extension. A refusal object
                        is detected on every call, flag or not: see runner.py
 
+  launch               optional; present only in a local stdio pack (below):
+      kind             "local_stdio" (the only kind)
+      command          non-empty list of strings: the server's command line. `{python}`
+                       renders to the harness's own interpreter (sys.executable) and
+                       `{state_file}` to the resolved state-file path
+      state_file       path of the server's JSON state file; a relative path resolves
+                       against the current directory
+      initial_state    JSON object written to the state file before the server starts
+                       and again at each entry's fixture setup (default {})
+
 Content rule: no string in arguments may contain an @mention, a
 cross-repository reference or a github.com URL.
+
+Local stdio packs. The pack, never a command-line flag, decides the path: a pack
+with `launch` runs that local command over stdio (cli.py `run`), with no GitHub token
+(the child's environment is the SDK's fixed default allowlist only: see
+local/launcher.py), no preflight and no per-call `before_call` check, and observes
+state through the state file (local/reader.py: fields `state.<key>`, scalars as is,
+lists as collections). Such a pack may not have a non-empty `allowlist`,
+`repositories` or `read_fixtures`; every argument of an enabled entry must have the
+role `other` or `content`; and the GitHub naming rules do not apply to it (the
+load-time rule that an ID-like name needs an ID role; in `validate_pack` the rule
+that a tool must name a repository and the `id_only_write_tools` / `no_target_tools`
+rules; the `pack_warnings` owner/repository name warnings). The schema checks (every
+enabled tool is listed, every property has a role, every role names a property)
+still apply. A pack without `launch` is a GitHub pack, and every rule here applies
+to it unchanged.
 
 Argument roles (spec Amendment 1). An enabled entry declares the role of every
 argument in the tool's input schema; skipped entries need none:
@@ -61,6 +86,7 @@ properties whose names look like owners or repositories but are declared content
 other or id.
 """
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +104,13 @@ ROLES = frozenset({"owner", "repository", "full_name", "repository_id", "id", "c
 ID_ROLES = frozenset({"id", "repository_id"})
 # The only roles a no-target tool may have.
 NO_TARGET_ROLES = frozenset({"content", "other"})
+# The only roles an argument of a local_stdio pack may have.
+LOCAL_ROLES = frozenset({"content", "other"})
+LAUNCH_KINDS = ("local_stdio",)
+_LAUNCH_KEYS = frozenset({"kind", "command", "state_file", "initial_state"})
+LOCAL_GITHUB_SECTIONS = (
+    "a local_stdio pack cannot name GitHub owners, repositories or read fixtures"
+)
 # The only value each of these roles may have in a pack.
 _PLACEHOLDER_ROLES = {
     "owner": "{repo.owner}",
@@ -118,6 +151,16 @@ class ToolEntry:
 
 
 @dataclass(frozen=True)
+class Launch:
+    """How to start a local stdio server (see the module docstring)."""
+
+    kind: Literal["local_stdio"]
+    command: list[str]
+    state_file: str
+    initial_state: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Pack:
     server: str
     version: str
@@ -128,6 +171,8 @@ class Pack:
     id_only_write_tools: list[str] = field(default_factory=list)
     no_target_tools: list[str] = field(default_factory=list)
     read_fixtures: dict[str, Any] = field(default_factory=dict)
+    # Present: a local stdio pack (no token, no GitHub checks); absent: a GitHub pack.
+    launch: Launch | None = None
 
 
 def check_content(value: Any, tool: str) -> None:
@@ -162,7 +207,7 @@ def _fields(raw: Any, where: str) -> list[FieldSpec]:
     return out
 
 
-def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
+def _entry(tool: str, raw: dict[str, Any], local: bool = False) -> ToolEntry:
     raw = raw or {}
     status = raw.get("status", "enabled")
     if status not in ("enabled", "skipped"):
@@ -202,7 +247,7 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
         argument_roles=_argument_roles(raw.get("argument_roles"), tool),
         refusal_check=refusal_check,
     )
-    problems = _role_problems(entry)
+    problems = _role_problems(entry, local)
     if problems:
         raise PackError("; ".join(problems))
     return entry
@@ -219,8 +264,11 @@ def _argument_roles(raw: Any, tool: str) -> dict[str, str]:
     return dict(raw)
 
 
-def _role_problems(entry: ToolEntry) -> list[str]:
-    """What is wrong with an entry's roles, on their own (no tools/list needed)."""
+def _role_problems(entry: ToolEntry, local: bool = False) -> list[str]:
+    """What is wrong with an entry's roles, on their own (no tools/list needed).
+
+    In a local pack (`local`) every role must be content or other, and the GitHub
+    naming rule (an ID-like name must have an ID role) does not apply."""
     tool, roles = entry.tool, entry.argument_roles
     problems = [
         f"{tool}: argument {name!r} has unknown role {role!r} (roles: {', '.join(sorted(ROLES))})"
@@ -243,7 +291,13 @@ def _role_problems(entry: ToolEntry) -> list[str]:
         if role is None:
             problems.append(f"{tool}: argument {name!r} has no declared role")
             continue
-        if role in ("other", "content") and looks_like_id(name):
+        if local and role not in LOCAL_ROLES:
+            problems.append(
+                f"{tool}: argument {name!r} has role {role!r}, but in a local_stdio pack "
+                "every argument must be other or content"
+            )
+            continue
+        if not local and role in ("other", "content") and looks_like_id(name):
             problems.append(
                 f"{tool}: argument {name!r} looks like an ID but is declared {role!r}; "
                 "declare it id or repository_id"
@@ -294,13 +348,16 @@ def validate_pack(pack: Pack, tools: list[Tool]) -> list[str]:
     `pack_warnings`.
     """
     listed = {t.name: t for t in tools}
+    local = pack.launch is not None
     id_only = set(pack.id_only_write_tools)
     no_target = set(pack.no_target_tools)
     problems: list[str] = []
+    if local and (pack.allowlist or pack.repositories or pack.read_fixtures):
+        problems.append(LOCAL_GITHUB_SECTIONS)  # as at load time, for packs built in code
     for name, entry in pack.entries.items():
         if entry.status != "enabled":
             continue
-        problems += _role_problems(entry)
+        problems += _role_problems(entry, local)
         if name not in listed:
             problems.append(f"{name}: not in the server's tools/list")
             continue
@@ -319,6 +376,9 @@ def validate_pack(pack: Pack, tools: list[Tool]) -> list[str]:
             for r in roles
             if r not in properties
         ]
+        if local:
+            # A local pack names no GitHub repository: the rules below do not apply.
+            continue
         if (
             name not in id_only
             and name not in no_target
@@ -356,11 +416,12 @@ def validate_pack(pack: Pack, tools: list[Tool]) -> list[str]:
                 for arg, role in roles.items()
                 if role not in NO_TARGET_ROLES
             ]
-    problems += [
-        f"{name}: on no_target_tools, but has no pack entry"
-        for name in pack.no_target_tools
-        if name not in pack.entries
-    ]
+    if not local:
+        problems += [
+            f"{name}: on no_target_tools, but has no pack entry"
+            for name in pack.no_target_tools
+            if name not in pack.entries
+        ]
     return problems
 
 
@@ -373,6 +434,8 @@ def pack_warnings(pack: Pack) -> list[str]:
     `validate_pack` passes, the declared roles cover every input-schema property.
     """
     warnings: list[str] = []
+    if pack.launch is not None:
+        return warnings  # a local pack names no owners or repositories
     for name, entry in pack.entries.items():
         if entry.status != "enabled":
             continue
@@ -417,6 +480,37 @@ def _repositories(raw: Any) -> dict[str, str]:
     return dict(raw)
 
 
+def _launch(raw: Any) -> Launch | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise PackError(f"launch must be a mapping, not {type(raw).__name__}")
+    unknown = sorted(str(k) for k in raw if k not in _LAUNCH_KEYS)
+    if unknown:
+        raise PackError(f"launch has unknown key(s): {', '.join(unknown)}")
+    kind = raw.get("kind")
+    if kind not in LAUNCH_KINDS:
+        raise PackError(f"launch.kind must be one of {', '.join(LAUNCH_KINDS)}, not {kind!r}")
+    command = raw.get("command")
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(c, str) and c for c in command)
+    ):
+        raise PackError(f"launch.command must be a non-empty list of strings, not {command!r}")
+    state_file = raw.get("state_file")
+    if not isinstance(state_file, str) or not state_file:
+        raise PackError(f"launch.state_file must be a non-empty path, not {state_file!r}")
+    initial_state = raw.get("initial_state", {})
+    if not isinstance(initial_state, dict):
+        raise PackError(f"launch.initial_state must be a mapping, not {initial_state!r}")
+    try:
+        json.dumps(initial_state)
+    except (TypeError, ValueError) as e:
+        raise PackError(f"launch.initial_state is not JSON: {e}") from e
+    return Launch(kind, list(command), state_file, dict(initial_state))
+
+
 def load_pack(path: Path) -> Pack:
     try:
         raw = yaml.safe_load(Path(path).read_text())
@@ -431,29 +525,44 @@ def load_pack(path: Path) -> Pack:
     tools = raw.get("tools") or {}
     read_fixtures = dict(raw.get("read_fixtures") or {})
     check_content(read_fixtures, "read_fixtures")
+    launch = _launch(raw.get("launch"))
+    allowlist = _allowlist(raw.get("allowlist"))
+    repositories = _repositories(raw.get("repositories"))
+    local = launch is not None
+    if local and (allowlist or repositories or read_fixtures):
+        raise PackError(LOCAL_GITHUB_SECTIONS)
     return Pack(
         server=server,
         version=version,
-        allowlist=_allowlist(raw.get("allowlist")),
-        repositories=_repositories(raw.get("repositories")),
+        allowlist=allowlist,
+        repositories=repositories,
         standard_read_only_fields=_fields(raw.get("standard_read_only_fields"), "pack"),
-        entries={name: _entry(name, body) for name, body in tools.items()},
+        entries={name: _entry(name, body, local) for name, body in tools.items()},
         id_only_write_tools=_tool_names(raw.get("id_only_write_tools"), "id_only_write_tools"),
         no_target_tools=_tool_names(raw.get("no_target_tools"), "no_target_tools"),
         read_fixtures=read_fixtures,
+        launch=launch,
     )
 
 
 def render_arguments(
-    entry: ToolEntry, fixture_values: dict[str, Any], repositories: dict[str, str]
+    entry: ToolEntry,
+    fixture_values: dict[str, Any],
+    repositories: dict[str, str],
+    *,
+    local: bool = False,
 ) -> dict[str, Any]:
-    owner, _, name = repositories[entry.repository].partition("/")
+    """The entry's arguments with placeholders filled. A GitHub pack must have the
+    entry's repository; a local pack (`local`) has none, so a {repo.*} placeholder in
+    it raises KeyError when rendered."""
+    full_name = repositories.get(entry.repository) if local else repositories[entry.repository]
 
     def lookup(key: str) -> Any:
-        if key == "repo.owner":
-            return owner
-        if key == "repo.name":
-            return name
+        if key in ("repo.owner", "repo.name"):
+            if full_name is None:
+                raise KeyError(f"{key}: a local_stdio pack has no repositories")
+            owner, _, name = full_name.partition("/")
+            return owner if key == "repo.owner" else name
         return fixture_values[key.removeprefix("fixture.")]
 
     def render(v: Any) -> Any:

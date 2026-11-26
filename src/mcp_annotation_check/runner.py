@@ -223,6 +223,7 @@ def _header(
         pack_problems=problems,
         pack_warnings=warnings,
         advertised_extensions=[e.identifier for e in extensions],
+        launch_command=context.get("launch_command"),
     )
 
 
@@ -357,7 +358,12 @@ class _ToolCheck:
                     "repository", self.pack.repositories[self.entry.repository]
                 )
             step = "argument rendering"
-            self.arguments = render_arguments(self.entry, self.fixture, self.pack.repositories)
+            self.arguments = render_arguments(
+                self.entry,
+                self.fixture,
+                self.pack.repositories,
+                local=self.pack.launch is not None,
+            )
             step = "before-snapshot"
             # Settled too: a read that lags behind fixture creation must not look like
             # a change made by the call.

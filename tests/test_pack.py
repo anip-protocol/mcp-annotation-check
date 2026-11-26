@@ -6,6 +6,7 @@ from mcp.types import Tool
 
 from mcp_annotation_check.pack import (
     ROLES,
+    Launch,
     PackError,
     ToolEntry,
     load_pack,
@@ -691,3 +692,167 @@ def test_refusal_check_must_be_bool(tmp_path, value):
     p = write_pack(tmp_path, f"  t1:\n    refusal_check: {value}\n")
     with pytest.raises(PackError, match="t1: refusal_check must be true or false"):
         load_pack(p)
+
+
+# --- local stdio packs --------------------------------------------------------
+
+LOCAL_HEADER = """
+server: bank
+version: "1"
+launch:
+  kind: local_stdio
+  command: ["{python}", "server.py", "--state", "{state_file}"]
+  state_file: state.json
+  initial_state: {alice: 100, bob: 50, closed: []}
+standard_read_only_fields:
+  - {path: state.alice, kind: scalar}
+"""
+
+TRANSFER = """\
+  transfer:
+    fixture: state
+    argument_roles: {from_account: other, to_account: other, amount: other, reference_id: other}
+    arguments: {from_account: alice, to_account: bob, amount: 5, reference_id: r-1}
+    fields: [{path: state.alice, kind: scalar}, {path: state.closed, kind: collection}]
+"""
+
+
+def write_local_pack(tmp_path: Path, tools: str = TRANSFER, extra: str = "") -> Path:
+    p = tmp_path / "local.yaml"
+    p.write_text(LOCAL_HEADER + extra + "tools:\n" + tools)
+    return p
+
+
+def transfer_tool(*props: str) -> Tool:
+    props = props or ("from_account", "to_account", "amount", "reference_id")
+    return Tool(
+        name="transfer",
+        input_schema={"type": "object", "properties": {p: {"type": "string"} for p in props}},
+    )
+
+
+def test_local_pack_loads_launch(tmp_path):
+    pack = load_pack(write_local_pack(tmp_path))
+    assert pack.launch == Launch(
+        kind="local_stdio",
+        command=["{python}", "server.py", "--state", "{state_file}"],
+        state_file="state.json",
+        initial_state={"alice": 100, "bob": 50, "closed": []},
+    )
+    assert pack.allowlist == [] and pack.repositories == {} and pack.read_fixtures == {}
+
+
+def test_github_pack_has_no_launch(tmp_path):
+    assert load_pack(write_pack(tmp_path, "")).launch is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["allowlist: [octo]\n", "repositories:\n  write: octo/write-repo\n", "read_fixtures: {x: 1}\n"],
+)
+def test_local_pack_rejects_github_sections(tmp_path, extra):
+    with pytest.raises(PackError) as err:
+        load_pack(write_local_pack(tmp_path, extra=extra))
+    assert str(err.value) == (
+        "a local_stdio pack cannot name GitHub owners, repositories or read fixtures"
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"allowlist": ["octo"]}, {"repositories": {"write": "octo/r"}}, {"read_fixtures": {"x": 1}}],
+)
+def test_local_pack_built_in_code_with_github_sections_is_invalid(tmp_path, changes):
+    pack = replace(load_pack(write_local_pack(tmp_path)), **changes)
+    assert validate_pack(pack, [transfer_tool()]) == [
+        "a local_stdio pack cannot name GitHub owners, repositories or read fixtures"
+    ]
+
+
+def test_local_pack_allows_empty_github_sections(tmp_path):
+    extra = "allowlist: []\nrepositories: {}\nread_fixtures: {}\n"
+    assert load_pack(write_local_pack(tmp_path, extra=extra)).launch is not None
+
+
+def test_local_pack_allows_account_names(tmp_path):
+    """Owner- or ID-like names are fine as `other` in a local pack: no GitHub rules."""
+    pack = load_pack(write_local_pack(tmp_path))
+    assert validate_pack(pack, [transfer_tool()]) == []
+    assert pack_warnings(pack) == []
+
+
+def test_github_pack_still_warns_on_account_names(tmp_path):
+    tools = (
+        "  transfer:\n    argument_roles: {from_account: other, owner: owner}\n"
+        '    arguments: {from_account: alice, owner: "{repo.owner}"}\n'
+    )
+    pack = load_pack(write_pack(tmp_path, tools))
+    assert any("from_account" in w for w in pack_warnings(pack))
+
+
+@pytest.mark.parametrize(
+    "role, value",
+    [
+        ("id", '"{fixture.x}"'),
+        ("repository_id", '"{fixture.x}"'),
+        ("owner", '"{repo.owner}"'),
+        ("repository", '"{repo.name}"'),
+        ("full_name", '"{repo.owner}/{repo.name}"'),
+    ],
+)
+def test_local_pack_rejects_id_role(tmp_path, role, value):
+    tools = f"  transfer:\n    argument_roles: {{from_account: {role}}}\n" \
+            f"    arguments: {{from_account: {value}}}\n"
+    with pytest.raises(PackError) as err:
+        load_pack(write_local_pack(tmp_path, tools))
+    assert f"argument 'from_account' has role {role!r}" in str(err.value)
+    assert "other or content" in str(err.value)
+
+
+def test_local_pack_role_rule_applies_to_entries_built_in_code(tmp_path):
+    pack = load_pack(write_local_pack(tmp_path))
+    entry = replace(pack.entries["transfer"], argument_roles={
+        "from_account": "id", "to_account": "other", "amount": "other", "reference_id": "other",
+    })
+    pack = replace(pack, entries={"transfer": entry})
+    assert any("has role 'id'" in p for p in validate_pack(pack, [transfer_tool()]))
+
+
+def test_local_pack_schema_checks_still_apply(tmp_path):
+    pack = load_pack(write_local_pack(tmp_path))
+    problems = validate_pack(pack, [transfer_tool("from_account", "to_account", "amount", "memo")])
+    assert "transfer: input-schema property 'memo' has no declared role" in problems
+    assert (
+        "transfer: role declared for 'reference_id', which is not an input-schema property"
+        in problems
+    )
+    assert validate_pack(pack, []) == ["transfer: not in the server's tools/list"]
+
+
+@pytest.mark.parametrize(
+    "launch, message",
+    [
+        ("launch: [x]\n", "launch must be a mapping"),
+        ("launch: {kind: docker, command: [x], state_file: s.json}\n", "launch.kind"),
+        ("launch: {command: [x], state_file: s.json}\n", "launch.kind"),
+        ("launch: {kind: local_stdio, command: [], state_file: s.json}\n", "launch.command"),
+        ("launch: {kind: local_stdio, command: x, state_file: s.json}\n", "launch.command"),
+        ("launch: {kind: local_stdio, command: [x, 1], state_file: s.json}\n", "launch.command"),
+        ("launch: {kind: local_stdio, command: [x]}\n", "launch.state_file"),
+        ("launch: {kind: local_stdio, command: [x], state_file: ''}\n", "launch.state_file"),
+        (
+            "launch: {kind: local_stdio, command: [x], state_file: s.json, initial_state: [1]}\n",
+            "launch.initial_state",
+        ),
+        (
+            "launch: {kind: local_stdio, command: [x], state_file: s.json, extra: 1}\n",
+            "launch has unknown key",
+        ),
+    ],
+)
+def test_launch_rules(tmp_path, launch, message):
+    p = tmp_path / "local.yaml"
+    p.write_text('server: s\nversion: "1"\n' + launch + "tools: {}\n")
+    with pytest.raises(PackError) as err:
+        load_pack(p)
+    assert message in str(err.value)
