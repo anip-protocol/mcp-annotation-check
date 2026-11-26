@@ -114,7 +114,7 @@ After each call the harness polls until the observed state stops changing. `--se
 
 ## Refusal check
 
-A tool that refuses a call (an error result with a [`dev.anip/refusal`](#refusals) object in `_meta`) asserts it made no change. Set `refusal_check: true` on a pack entry and the harness checks that: it compares the `fields` before and after the refused call and reports a `refusal` verdict (PASS, or FINDING if state changed).
+A tool that refuses a call (an error result with a [`dev.anip/refusal`](#refusals) object in `_meta`) asserts it made no change. The harness detects a refusal on every call, whatever the pack says, and compares the fields before and after it, reporting a `refusal` verdict (PASS, or FINDING if state changed). Set `refusal_check: true` on a pack entry for a tool that makes no annotation claim: the harness then calls it anyway and judges it by its refusal.
 
 Run only local packs you trust: a local pack names a command to run.
 
@@ -128,7 +128,7 @@ launch:
   initial_state: {alice: 5000, bob: 0, dave: 100, closed: [dave]}
 ```
 
-The ledger demo lives in the `mcp-refusal` repository (branch `feat/refusal-v0.1`), checked out next to this one. Install it into this venv (a dev step, not a dependency), then run the three packs, one per refusal the demo can give:
+The ledger demo lives in the `mcp-refusal` repository (branch `feat/refusal-v0.1`), checked out next to this one. Install it into this venv (a dev step, not a dependency), then, from the repository root, run the three packs, one per refusal the demo can give:
 
 ```
 uv pip install --python .venv/bin/python -e ../mcp-refusal
@@ -180,9 +180,9 @@ An entry may set `refusal_check: true` (default `false`; it must be `true` or `f
 
 ```yaml
 tools:
-  delete_protected_branch:
+  transfer:
     refusal_check: true
-    fields: [{path: repo.refs, kind: collection}]
+    fields: [{path: state.alice, kind: scalar}, {path: state.bob, kind: scalar}]
 ```
 
 Before the first call, the harness checks the pack against the server's `tools/list`: every enabled tool exists, every input-schema property has a role, every role names a real property, owner and repository values are the placeholders above, and the rules for the two lists hold (an ID-only tool has an ID argument; a no-target tool has only `content` and `other` arguments, is not also ID-only, and has an enabled entry). Problems are listed under "Pack validation" in the report header (`pack_problems` in `report.json`) and on stderr; every enabled tool is then SKIPPED with "pack validation failed: <n> problem(s)". Warnings do not stop the run: a property whose name looks like an owner or repository (such as `target_owner` or `org`) but is declared `content`, `other` or `id` is listed as a warning (`pack_warnings`) for a human to check.
@@ -205,11 +205,11 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 A server that supports the `dev.anip/refusal` extension answers a call it will not perform with an error result carrying a refusal object in `_meta` under `dev.anip/refusal`. Attaching one asserts the tool made no change, so the harness checks that claim with a `refusal` verdict, quoting "A server that attaches a dev.anip/refusal object asserts the tool made no change." The harness only looks for an object at that key; it does not validate its contents (a key holding anything else, such as a string, is an ordinary failed call).
 
 - The `refusal` verdict compares the before/after snapshots of the refused call over the fields the tool's checks compare (the entry's `fields` for a tool judged only for `refusal_check`). Any change is a FINDING ("refusal changed state: ..."), otherwise PASS ("no change observed in ..."); with no fields to compare it is UNJUDGED. For an idempotent check, each refused call gets its own `refusal` verdict.
-- A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check judged on it (both calls for `idempotent`) is UNJUDGED, "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING.
+- A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check judged on it (both calls for `idempotent`) is UNJUDGED, "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING, or UNJUDGED when no refusal object came back or there is nothing to compare, or ERROR when the call failed without a refusal object.
 - A refusal that changed the read-only comparison set of a tool claiming `readOnlyHint: true` is a read-only violation, and private like any other.
 - Refusal objects are detected on every call, whatever the pack says. An entry with `refusal_check: true` whose call returned no refusal object gets "no refusal object returned" in its error, and is UNJUDGED if it has no other verdict.
 
-The coverage table counts each tool once, under its headline outcome. A second table, "Tools with at least one verdict of each kind" (`verdict_counts` in report.json), counts every tool under each kind of verdict it has, so a tool whose headline is UNJUDGED but which also has an OBSERVATION shows up in both rows. It covers public tools only.
+The coverage table counts each tool once, under its headline outcome. A second table, "Tools with at least one verdict of each kind" (`verdict_counts` in report.json), counts every tool under each kind of verdict it has, so a tool whose headline is UNJUDGED but which also has an OBSERVATION shows up in both rows. The four rows count annotation verdicts only; refusal verdicts get their own rows ("refusal finding", "refusal pass", "refusal unjudged"), shown when any tool has one, so a refused tool with an annotation claim is not counted as an annotation pass. It covers public tools only.
 
 "No change observed in ..." describes the fields and scope the harness compared, not proof that nothing changed. Changes outside the compared fields are not observed.
 

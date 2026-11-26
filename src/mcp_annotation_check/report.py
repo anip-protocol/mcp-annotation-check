@@ -19,6 +19,12 @@ from mcp_annotation_check.claims import Check, Claims
 from mcp_annotation_check.snapshot import COMPOSITE_FIELDS, Outcome, Verdict
 
 STATEMENT = "Findings apply to this image and configuration only."
+LOCAL_STATEMENT = "Findings apply to this server and configuration only."
+
+
+def statement(header: "RunHeader") -> str:
+    """A local run has no image: its findings apply to the server it started."""
+    return LOCAL_STATEMENT if header.deployment == "local" else STATEMENT
 WITHHELD = "withheld: see private-findings.md"
 PRIVATE_FLAG = "Report privately to the server's maintainers first."
 NOT_OBSERVED = "Changes outside the compared fields are not observed."
@@ -129,14 +135,31 @@ def coverage(results: list[ToolResult]) -> dict[str, int]:
 
 
 _VERDICT_KINDS = [Outcome.FINDING, Outcome.OBSERVATION, Outcome.UNJUDGED, Outcome.PASS]
+_REFUSAL_KINDS = [Outcome.FINDING, Outcome.UNJUDGED, Outcome.PASS]
 
 
 def verdict_counts(results: list[ToolResult]) -> dict[str, int]:
-    """Tools with at least one verdict of each kind, whatever their headline outcome."""
-    return {
-        o.value: sum(any(v.outcome is o for v in r.verdicts) for r in results)
+    """Tools with at least one verdict of each kind, whatever their headline outcome.
+
+    The four annotation rows count annotation verdicts only. Refusal verdicts are
+    counted in their own rows ("refusal finding", "refusal pass", "refusal unjudged"),
+    present only when some tool has a refusal verdict, so a refused tool with an
+    annotation claim is not counted as an annotation pass.
+    """
+    counts = {
+        o.value: sum(
+            any(v.outcome is o and v.check is not Check.REFUSAL for v in r.verdicts)
+            for r in results
+        )
         for o in _VERDICT_KINDS
     }
+    if any(v.check is Check.REFUSAL for r in results for v in r.verdicts):
+        for o in _REFUSAL_KINDS:
+            counts[f"refusal {o.value}"] = sum(
+                any(v.outcome is o and v.check is Check.REFUSAL for v in r.verdicts)
+                for r in results
+            )
+    return counts
 
 
 def outcome_reason(r: ToolResult) -> str | None:
@@ -166,7 +189,7 @@ def write_reports(header: RunHeader, results: list[ToolResult], out_dir: Path) -
 
 def _json_report(header: RunHeader, public: list[ToolResult], withheld: int) -> str:
     data = {
-        "statement": STATEMENT,
+        "statement": statement(header),
         "publish_blocked": withheld > 0,
         "publish_notice": PUBLISH_BLOCKED if withheld else None,
         "header": jsonable(header),
@@ -185,7 +208,7 @@ def _markdown_report(header: RunHeader, public: list[ToolResult], withheld: int)
     lines = ["# MCP annotation check report", ""]
     if withheld:
         lines += [f"> **{PUBLISH_BLOCKED}**", ""]
-    lines += [STATEMENT, "", "## Run", ""]
+    lines += [statement(header), "", "## Run", ""]
     lines += _header_table(header)
     lines += _validation_section(header)
     lines += ["", "## Coverage", "", "| Outcome | Tools |", "|---|---|"]
@@ -226,7 +249,7 @@ def _private_report(header: RunHeader, private: list[ToolResult]) -> str:
         "Read-only violations. Clients may skip asking for confirmation because of this hint.",
         f"{PRIVATE_FLAG} Do not paste this file anywhere public.",
         "",
-        STATEMENT,
+        statement(header),
         "",
         "## Run",
         "",
