@@ -176,7 +176,7 @@ An enabled entry must name a repository through an `owner`, `repository`, `full_
 no_target_tools: [get_me, search_issues]
 ```
 
-An entry may set `refusal_check: true` (default `false`; it must be `true` or `false`) for a tool expected to refuse: to return an error result carrying a [`dev.anip/refusal`](#refusals) object in `_meta`. Such an entry is judged even if the tool makes no explicit claim, comparing its `fields`. When any enabled entry sets it, the harness's client advertises the `dev.anip/refusal` extension (revision `0.1`); otherwise it advertises none, and the report header records which (`advertised_extensions`).
+An entry may set `refusal_check: true` (default `false`; it must be `true` or `false`) for a tool expected to refuse: to return an error result carrying a [`dev.anip/refusal`](#refusals) object in `_meta`. Such an entry is judged even if the tool makes no explicit claim, comparing its `fields` (together with the fields its annotation checks compare, if it has any). When any enabled entry sets it, the harness's client advertises the `dev.anip/refusal` extension (revision `0.1`); otherwise it advertises none, and the report header records which (`advertised_extensions`).
 
 ```yaml
 tools:
@@ -204,8 +204,8 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 
 A server that supports the `dev.anip/refusal` extension answers a call it will not perform with an error result carrying a refusal object in `_meta` under `dev.anip/refusal`. Attaching one asserts the tool made no change, so the harness checks that claim with a `refusal` verdict, quoting "A server that attaches a dev.anip/refusal object asserts the tool made no change." The harness only looks for an object at that key; it does not validate its contents (a key holding anything else, such as a string, is an ordinary failed call).
 
-- The `refusal` verdict compares the before/after snapshots of the refused call over the fields the tool's checks compare (the entry's `fields` for a tool judged only for `refusal_check`). Any change is a FINDING ("refusal changed state: ..."), otherwise PASS ("no change observed in ..."); with no fields to compare it is UNJUDGED. For an idempotent check, each refused call gets its own `refusal` verdict.
-- A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check judged on it (both calls for `idempotent`) is UNJUDGED, "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING, or UNJUDGED when no refusal object came back or there is nothing to compare, or ERROR when the call failed without a refusal object.
+- The `refusal` verdict compares the before/after snapshots of the refused call over the fields the tool's checks compare; with `refusal_check: true`, the entry's own `fields` are compared too. Any change is a FINDING ("refusal changed state: ..."), otherwise PASS ("no change observed in ..."); with no fields to compare it is UNJUDGED. For an idempotent check, a refused first call is not repeated; if only the second call is refused, the verdict compares the state before and after that second call.
+- A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check that depends on it is UNJUDGED (`idempotent` if either of its two calls was refused), "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING, or UNJUDGED when no refusal object came back or there is nothing to compare, or ERROR when the call failed without a refusal object.
 - A refusal that changed the read-only comparison set of a tool claiming `readOnlyHint: true` is a read-only violation, and private like any other.
 - Refusal objects are detected on every call, whatever the pack says. An entry with `refusal_check: true` whose call returned no refusal object gets "no refusal object returned" in its error, and is UNJUDGED if it has no other verdict.
 
@@ -215,7 +215,7 @@ The coverage table counts each tool once, under its headline outcome. A second t
 
 Read-only violations are private. They appear only in `private-findings.md`; the public `report.md` and `report.json` do not name the tool or show its evidence, and say only how many results were withheld. The header still lists every tool the server offers, so the withheld tool can be inferred by elimination: whenever anything is withheld, both public files carry this banner: "Do not publish this report until every withheld finding is fixed by the server's maintainers or 90 days have passed since it was reported to them privately, whichever comes first. A reader can infer the withheld tool from this report (the full tools/list is in the header). Findings that are already public may be posted separately." (`"publish_blocked": true` and `"publish_notice"` in `report.json`).
 
-The report header records the server info, image and digest, toolsets and features, pack version, date, and the client extensions the harness advertised. **Findings apply only to the image and configuration in the report header.**
+The report header records the server info, image and digest, toolsets and features, pack version, date, and the client extensions the harness advertised. For a local pack it records the launch command, as written in the pack, instead of an image. **Findings apply only to the server (image or launch command) and configuration in the report header.**
 
 ## Review rule
 

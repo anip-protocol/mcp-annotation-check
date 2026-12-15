@@ -373,7 +373,6 @@ async def test_refusal_verdicts_are_counted_apart_from_annotation_verdicts(tmp_p
 
 
 def test_statement_follows_the_deployment():
-    from dataclasses import replace as rep
 
     from mcp_annotation_check.report import statement
 
