@@ -24,6 +24,11 @@ Top-level keys:
       argument_roles   map argument name -> role, one of ROLES (see below)
       fields           list of {path, kind} (kind: collection | scalar)
       supplies         map field path -> argument name supplying that field
+      requests         map scalar field path -> the value the call asks for, when no
+                       argument holds it literally (a new order, "hidden"); may
+                       hold the same placeholders as arguments. The verdict says
+                       the value came from the pack
+      fixture_options  map of literal settings for the entry's fixture
       custom_setup, custom_verdict, custom_reason (verdict needs reason)
 
 Content rule: no string in arguments may contain an @mention, a
@@ -107,6 +112,8 @@ class ToolEntry:
     custom_reason: str | None = None
     repository: Literal["read", "write"] = "write"
     argument_roles: dict[str, str] = field(default_factory=dict)
+    requests: dict[str, Any] = field(default_factory=dict)
+    fixture_options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -175,7 +182,19 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
             raise PackError(f"{tool}: supplies key {path!r} is not one of the entry's fields")
         if arg not in arguments:
             raise PackError(f"{tool}: supplies value {arg!r} is not an argument name")
+    requests = _mapping(raw.get("requests"), f"{tool}: requests")
+    kinds = {f.path: f.kind for f in fields}
+    for path in requests:
+        if path not in paths:
+            raise PackError(f"{tool}: requests key {path!r} is not one of the entry's fields")
+        if kinds[path] is not FieldKind.SCALAR:
+            raise PackError(f"{tool}: requests key {path!r} is not a scalar field")
+        if path in supplies:
+            raise PackError(f"{tool}: {path!r} is in both supplies and requests")
+    fixture_options = _mapping(raw.get("fixture_options"), f"{tool}: fixture_options")
     check_content(arguments, tool)
+    check_content(requests, tool)
+    check_content(fixture_options, tool)
     entry = ToolEntry(
         tool=tool,
         status=status,
@@ -189,11 +208,21 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
         custom_reason=raw.get("custom_reason"),
         repository=repository,
         argument_roles=_argument_roles(raw.get("argument_roles"), tool),
+        requests=requests,
+        fixture_options=fixture_options,
     )
     problems = _role_problems(entry)
     if problems:
         raise PackError("; ".join(problems))
     return entry
+
+
+def _mapping(raw: Any, where: str) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not all(isinstance(k, str) for k in raw):
+        raise PackError(f"{where} must be a mapping with string keys")
+    return dict(raw)
 
 
 def _argument_roles(raw: Any, tool: str) -> dict[str, str]:
@@ -435,6 +464,23 @@ def load_pack(path: Path) -> Pack:
 def render_arguments(
     entry: ToolEntry, fixture_values: dict[str, Any], repositories: dict[str, str]
 ) -> dict[str, Any]:
+    return _render(entry.arguments, entry, fixture_values, repositories)
+
+
+def requested_values(
+    entry: ToolEntry, fixture_values: dict[str, Any], repositories: dict[str, str]
+) -> dict[str, Any]:
+    """The entry's `requests`, rendered; a list becomes a tuple, as snapshots hold it."""
+    rendered = _render(entry.requests, entry, fixture_values, repositories)
+    return {p: tuple(v) if isinstance(v, list) else v for p, v in rendered.items()}
+
+
+def _render(
+    template: Any,
+    entry: ToolEntry,
+    fixture_values: dict[str, Any],
+    repositories: dict[str, str],
+) -> Any:
     owner, _, name = repositories[entry.repository].partition("/")
 
     def lookup(key: str) -> Any:
@@ -456,7 +502,7 @@ def render_arguments(
             return {k: render(x) for k, x in v.items()}
         return v
 
-    return render(entry.arguments)
+    return render(template)
 
 
 def supplied_values(

@@ -45,6 +45,7 @@ from mcp_annotation_check.pack import (
     ToolEntry,
     pack_warnings,
     render_arguments,
+    requested_values,
     supplied_values,
     validate_pack,
 )
@@ -297,6 +298,7 @@ class _ToolCheck:
         self.custom_verdict: Callable[..., Verdict] | None = None
         self.fixture: dict[str, Any] = {}
         self.arguments: dict[str, Any] = {}
+        self.requested: dict[str, Any] = {}
         self.verdicts: list[Verdict] = []
         self.calls: list[dict] = []
         self.errors: list[str] = []
@@ -329,6 +331,7 @@ class _ToolCheck:
                 )
             step = "argument rendering"
             self.arguments = render_arguments(self.entry, self.fixture, self.pack.repositories)
+            self.requested = requested_values(self.entry, self.fixture, self.pack.repositories)
             step = "before-snapshot"
             # Settled too: a read that lags behind fixture creation must not look like
             # a change made by the call.
@@ -460,7 +463,7 @@ class _ToolCheck:
             composite = [f.path for f in fields if f.path in COMPOSITE_FIELDS]
             plain = [f for f in fields if f.path not in COMPOSITE_FIELDS]
             supplied = supplied_values(self.entry, self.arguments, plain)
-            verdict = judge_non_destructive(before, after, plain, supplied)
+            verdict = judge_non_destructive(before, after, plain, supplied, self.requested)
             if not composite:
                 return verdict
             note = f"not judged yet (composite elements): {', '.join(composite)}"

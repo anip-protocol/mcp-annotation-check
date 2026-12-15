@@ -26,9 +26,9 @@ Full report, with every call and before/after diff: [results/2026-11-26-github-m
 
 ## Status
 
-Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, round 1) and the first live sweep above.
+Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, rounds 1 and 2) and the first live sweep above (round 1).
 
-Not done yet: round 2 of the GitHub pack (the nine untested `destructiveHint: false` tools), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
+Not done yet: the live run of round 2 (eight of the nine untested `destructiveHint: false` tools; `unhide_issue_comment` needs a hidden comment, which GitHub's REST API cannot create), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
 
 ## Only explicit claims are tested
 
@@ -138,6 +138,11 @@ tools:
     argument_roles: {owner: owner, repo: repository, issue_number: id, labels: content}
 ```
 
+Two optional keys cover what an argument cannot say:
+
+- `requests` maps a scalar field to the value the call asks for when no argument holds it literally, such as the new order after a move, or `true` for "hidden". It may use the same placeholders as arguments. Like `supplies`, it makes an overwrite with exactly that value an OBSERVATION; any other change to the field is still a FINDING. The verdict says the value came from the pack.
+- `fixture_options` holds literal settings for the entry's fixture, such as the issue type an issue starts with.
+
 If a tool's repository argument takes `owner/name`, declare it `full_name`. An ID value must be the whole placeholder (`"{fixture.issue_number}"`, not `"7"` or `"x{fixture.n}"`), so every ID comes from a fixture or from the pack's `read_fixtures`; a read-repository entry with no fixture takes the values from the pack's `read_fixtures`. A read-repository entry may not name a fixture or `custom_setup`, and an argument named like an ID (ending in `id` or `number`) may not be declared `other` or `content`. A pack that breaks any of these rules does not load. Skipped entries need no roles.
 
 An enabled entry must name a repository through an `owner`, `repository`, `full_name` or `repository_id` argument, unless the pack puts it on one of two lists:
@@ -159,7 +164,7 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 
 - **PASS**: every call succeeded and the observed state matched the claim.
 - **FINDING**: the tool did something its annotation says it does not. This includes a non-destructive tool that lost a value that was already there, and a non-destructive tool that removed an element the caller listed. Removal is never additive.
-- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied.
+- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied, or with the one value the pack says the call asks for (the verdict says which).
 - **SKIPPED**: no check ran, with the reason (for example "no pack entry yet" for a tool the server lists that the pack does not mention).
 - **ERROR**: the harness could not reach a verdict (a failed REST call with its HTTP status, state that did not settle within the timeout, a pack entry naming a tool the server does not list), or a call failed and no change counting against the claim was observed ("call failed; no change observed in ...", with the call's error; the checks are kept as evidence). A failed call that changed nothing has not shown the claim true. An ERROR is not a pass.
 - **UNJUDGED**: the harness cannot judge this field yet, which is not a failed call. A non-destructive check over a field whose elements are whole objects (an issue's comments, a repository's refs, issues or labels) judges the other fields as usual. If those show a finding, the result is FINDING (the detail names the composite fields it did not judge). Otherwise it is UNJUDGED, naming them: editing one object in place would look like a loss. Read-only and idempotent checks still compare these fields. The coverage table counts UNJUDGED separately.
