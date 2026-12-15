@@ -309,6 +309,7 @@ async def test_a_call_with_no_effect_is_an_error(tool):
     assert result.outcome is Outcome.ERROR
     expected = ", ".join(PACK.entries[tool].expects_change)
     assert f"call succeeded; no effect observed in {expected}" in result.error
+    assert [v.outcome for v in result.verdicts] == [Outcome.UNJUDGED]
 
 
 async def test_a_late_effect_is_waited_for():
@@ -348,6 +349,19 @@ async def test_everything_created_is_cleaned_up(tool):
 
 async def test_the_new_issue_is_found_when_the_issue_list_lags():
     result, gh = await judged("create_issue", gh=FakeGitHub(hide_open_list=True))
+    assert result.outcome is Outcome.PASS and result.error is None
+    assert all(i["state"] == "closed" for i in gh.issues.values())
+
+
+async def test_one_failed_read_does_not_stop_the_new_issue_being_closed():
+    class FailsAfterTheCall(FakeGitHub):
+        def route(self, method, path, body, request):
+            # Cleanup is the only reader of the open-issue list.
+            if (method, path) == ("GET", "issues") and "open" in request.url.params.values():
+                self.fail = ("GET", r"/sub_issues$")
+            return super().route(method, path, body, request)
+
+    result, gh = await judged("create_issue", gh=FailsAfterTheCall())
     assert result.outcome is Outcome.PASS and result.error is None
     assert all(i["state"] == "closed" for i in gh.issues.values())
 

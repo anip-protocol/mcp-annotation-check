@@ -389,6 +389,16 @@ class _ToolCheck:
             )
             if outcome is not Outcome.FINDING:
                 outcome = Outcome.ERROR
+            # A check of a call that did nothing visible has shown nothing: the report
+            # must not list or count it as a pass.
+            self.verdicts = [
+                dataclasses.replace(
+                    v, outcome=Outcome.UNJUDGED, detail=f"no effect observed; {v.detail}"
+                )
+                if v.outcome is Outcome.PASS
+                else v
+                for v in self.verdicts
+            ]
         return ToolResult(
             tool=self.tool.name,
             description=self.tool.description or "",

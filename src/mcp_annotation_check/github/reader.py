@@ -243,11 +243,18 @@ class GitHubReader:
             for attempt_number in range(3):
                 if attempt_number:
                     await asyncio.sleep(self.cleanup_retry_s)
-                listed = await self.rest.get(f"/repos/{repo}/issues", {"state": "open"})
-                listed += await self._sub_issues(repo, fixture["issue_number"])
-                found = sorted({i["number"] for i in listed if i["title"] == title})
+                found: set[int] = set()
+                for path, params in (
+                    (f"/repos/{repo}/issues", {"state": "open"}),
+                    (f"/repos/{repo}/issues/{fixture['issue_number']}/sub_issues", None),
+                ):
+                    try:
+                        listed = await self.rest.get(path, params)
+                    except GitHubError:
+                        continue  # one failed read must not hide what the other finds
+                    found |= {i["number"] for i in listed if i["title"] == title}
                 if found:
-                    numbers.extend(found)
+                    numbers.extend(sorted(found))
                     return
             raise RuntimeError(f"no issue titled {title!r} found; if the tool made one, close it")
 
