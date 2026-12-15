@@ -26,6 +26,7 @@ from support import HEADER_CONTEXT
 
 PACK = load_pack(Path(__file__).resolve().parents[2] / "packs" / "github.yaml")
 REPO = PACK.repositories["write"]
+TOOLS = Path(__file__).resolve().parents[1] / "data" / "tools-v2.3.0.json"
 NOW = "2026-01-01T00:00:00Z"
 CLAIM = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False)
 
@@ -35,8 +36,12 @@ class FakeGitHub:
     creation; `fail` is a (method, path regex) answered with 500; `omit` is a key
     missing from comment and issue responses."""
 
-    def __init__(self, drop: str = "", fail: tuple[str, str] | None = None, omit: str = "") -> None:
+    def __init__(self, drop: str = "", fail: tuple[str, str] | None = None, omit: str = "",
+                 null_values: bool = False, hide_open_list: bool = False) -> None:
         self.drop, self.fail, self.omit = drop, fail, omit
+        self.null_values, self.hide_open_list = null_values, hide_open_list
+        self.lag = 0  # GETs of field values still answered with the state before the call
+        self.stale: dict[int, dict[int, str]] = {}
         self.issues: dict[int, dict] = {}
         self.values: dict[int, dict[int, str]] = {}
         self.children: dict[int, list[int]] = {}
@@ -55,7 +60,9 @@ class FakeGitHub:
         n = self.new_id()
         self.issues[n] = {
             "number": n, "id": 9000 + n, "title": body["title"], "body": body.get("body"),
-            "state": "open", "labels": [], "assignees": [], "updated_at": NOW,
+            "state": "open", "updated_at": NOW,
+            "labels": [{"name": x} for x in body.get("labels", [])],
+            "assignees": [{"login": x} for x in body.get("assignees", [])],
             "milestone": {"number": body["milestone"]} if "milestone" in body else None,
             "type": {"name": body["type"]} if "type" in body else None,
         }
@@ -76,6 +83,8 @@ class FakeGitHub:
         body = json.loads(request.content) if request.content else {}
         if self.fail and method == self.fail[0] and re.search(self.fail[1], path):
             return httpx.Response(500, json={})
+        if path == "/user":
+            return httpx.Response(200, json={"login": "bot"})
         assert path.startswith(f"/repos/{REPO}/"), path
         status, data = self.route(method, path.removeprefix(f"/repos/{REPO}/"), body, request)
         if isinstance(data, dict):
@@ -87,7 +96,11 @@ class FakeGitHub:
             return 201, self.create_issue(body)
         if (method, path) == ("GET", "issues"):
             state = request.url.params.get("state", "open")
+            if self.hide_open_list and state == "open":
+                return 200, []
             return 200, [i for i in self.issues.values() if state in ("all", i["state"])]
+        if method == "GET" and (m := re.fullmatch(r"labels/(\w+)", path)):
+            return 200, {"name": m[1]}
         if (method, path) == ("POST", "milestones"):
             n = self.new_id()
             self.milestones.add(n)
@@ -120,9 +133,14 @@ class FakeGitHub:
             return 200, []
         if what == "issue-field-values":
             names = {50448190: "Start date", 50448191: "Target date"}
+            current = self.values[n]
+            if self.lag and n in self.stale:
+                self.lag -= 1
+                current = self.stale[n]
             return 200, [
-                {"issue_field_id": i, "issue_field_name": names[i], "node_id": f"IFD_{i}", "value": v}
-                for i, v in self.values[n].items()
+                {"issue_field_id": i, "issue_field_name": names[i], "node_id": f"IFD_{i}",
+                 "value": None if self.null_values else v}
+                for i, v in current.items()
             ]
         if what == "sub_issues":
             if method == "POST":
@@ -137,7 +155,7 @@ class FakeGitHub:
         raise AssertionError(f"unexpected {method} {path}")
 
 
-def build(gh: FakeGitHub, broken: bool) -> MCPServer:
+def build(gh: FakeGitHub, broken: str) -> MCPServer:
     server = MCPServer("fake-github")
 
     def tool(fn):
@@ -150,7 +168,7 @@ def build(gh: FakeGitHub, broken: bool) -> MCPServer:
         issue = gh.create_issue({"title": title, "body": body})
         if broken:
             gh.children[parent_issue_number] = []
-            gh.issues[parent_issue_number]["body"] = "rewritten"
+            gh.issues[parent_issue_number] |= {"labels": [], "assignees": []}
         gh.attach(parent_issue_number, issue["number"])
         return "ok"
 
@@ -172,8 +190,11 @@ def build(gh: FakeGitHub, broken: bool) -> MCPServer:
     def add_sub_issue(owner: str, repo: str, issue_number: int, sub_issue_id: int,
                       replace_parent: bool = False) -> str:
         child = gh.by_id(sub_issue_id)
-        gh.children[gh.parent(child)].remove(child)
-        if broken:
+        old = gh.parent(child)
+        gh.children[old].remove(child)
+        if broken == "old parent":
+            gh.children[old] = []
+        elif broken:
             gh.children[issue_number] = []
         gh.attach(issue_number, child)
         return "ok"
@@ -183,6 +204,8 @@ def build(gh: FakeGitHub, broken: bool) -> MCPServer:
                                after_id: int = 0, before_id: int = 0) -> str:
         subs, child = gh.children[issue_number], gh.by_id(sub_issue_id)
         subs.remove(child)
+        if broken == "lost":
+            return "ok"
         subs.insert(0 if broken else subs.index(gh.by_id(after_id)) + 1, child)
         return "ok"
 
@@ -199,6 +222,7 @@ def build(gh: FakeGitHub, broken: bool) -> MCPServer:
 
     @tool
     def set_issue_fields(owner: str, repo: str, issue_number: int, fields: list[dict]) -> str:
+        gh.stale[issue_number] = dict(gh.values[issue_number])
         for f in fields:
             assert f["delete"] is True
             del gh.values[issue_number][int(f["field_id"].removeprefix("IFD_"))]
@@ -209,15 +233,28 @@ def build(gh: FakeGitHub, broken: bool) -> MCPServer:
     return server
 
 
-async def judged(tool: str, broken: bool = False, gh: FakeGitHub | None = None):
+def build_silent() -> MCPServer:
+    """Every tool answers "ok" and does nothing."""
+    server = MCPServer("silent")
+    raw = json.loads(TOOLS.read_text())["tools"]
+    schemas = {t["name"]: t["inputSchema"] for t in raw}
+    for name in EXPECTED:
+        params = ", ".join(f"{p}=None" for p in schemas[name]["properties"])
+        scope: dict = {}
+        exec(f"def {name}({params}): return 'ok'", scope)
+        server.tool(name=name, annotations=CLAIM)(scope[name])
+    return server
+
+
+async def judged(tool: str, broken: str = "", gh: FakeGitHub | None = None, server=None):
     gh = gh or FakeGitHub()
     pack = replace(PACK, entries={tool: PACK.entries[tool]}, no_target_tools=[])
     rest = GitHubRest(
         "dummy-token-value", transport=httpx.MockTransport(gh.handler), write_repositories=[REPO]
     )
-    async with Client(build(gh, broken)) as client:
+    async with Client(server or build(gh, broken)) as client:
         header, results = await run(
-            client, GitHubReader(rest, pack.repositories), pack, HEADER_CONTEXT,
+            client, GitHubReader(rest, pack.repositories, cleanup_retry_s=0), pack, HEADER_CONTEXT,
             make_before_call(rest, pack), settle_interval_s=0.001, settle_timeout_s=0.05,
         )
     assert header.pack_problems == []
@@ -246,15 +283,45 @@ async def test_documented_behaviour(tool):
     assert verdict.diff, "the call had an effect the harness saw"
 
 
-@pytest.mark.parametrize("tool", sorted(set(EXPECTED) - {"update_issue_type", "set_issue_fields"}))
-async def test_a_lossy_version_is_a_finding(tool):
-    result, _ = await judged(tool, broken=True)
+@pytest.mark.parametrize(
+    ("tool", "broken", "detail"),
+    [
+        ("create_issue", "yes", "issue.labels, issue.assignees, issue.sub_issues"),
+        ("add_issue_comment_reaction", "yes", "comment.reaction_set"),
+        ("hide_issue_comment", "yes", "comment.body"),
+        ("add_sub_issue", "yes", "issue.sub_issues"),
+        ("add_sub_issue", "old parent", "sibling.parent"),
+        ("reprioritize_sub_issue", "wrong order", "issue.sub_issue_order"),
+        ("reprioritize_sub_issue", "lost", "issue.sub_issues, issue.sub_issue_order"),
+        ("update_issue_milestone", "yes", "issue.milestone"),
+    ],
+)
+async def test_a_lossy_version_is_a_finding(tool, broken, detail):
+    result, _ = await judged(tool, broken=broken)
     assert result.outcome is Outcome.FINDING, result.verdicts
+    assert result.verdicts[0].detail == f"lost or overwritten: {detail}"
+
+
+@pytest.mark.parametrize("tool", EXPECTED)
+async def test_a_call_with_no_effect_is_an_error(tool):
+    result, _ = await judged(tool, server=build_silent())
+    assert result.calls[0]["is_error"] is False
+    assert result.outcome is Outcome.ERROR
+    expected = ", ".join(PACK.entries[tool].expects_change)
+    assert f"call succeeded; no effect observed in {expected}" in result.error
+
+
+async def test_a_late_effect_is_waited_for():
+    gh = FakeGitHub()
+    gh.lag = 6  # more than one settled pair of stale reads
+    result, gh = await judged("set_issue_fields", gh=gh)
+    assert gh.lag == 0 and result.error is None
+    assert result.outcome is Outcome.FINDING
 
 
 async def test_set_issue_fields_shows_which_values_were_lost():
     one, _ = await judged("set_issue_fields")
-    both, _ = await judged("set_issue_fields", broken=True)
+    both, _ = await judged("set_issue_fields", broken="yes")
     before = frozenset({"Start date: 2026-01-01", "Target date: 2026-02-01"})
     assert one.verdicts[0].changed["issue.field_values"] == (
         before, frozenset({"Target date: 2026-02-01"})
@@ -277,6 +344,22 @@ async def test_everything_created_is_cleaned_up(tool):
     assert gh.issues and all(i["state"] == "closed" for i in gh.issues.values())
     assert all(DONE_LABEL in [x["name"] for x in i["labels"]] for i in gh.issues.values())
     assert gh.deleted_milestones == gh.milestones
+
+
+async def test_the_new_issue_is_found_when_the_issue_list_lags():
+    result, gh = await judged("create_issue", gh=FakeGitHub(hide_open_list=True))
+    assert result.outcome is Outcome.PASS and result.error is None
+    assert all(i["state"] == "closed" for i in gh.issues.values())
+
+
+async def test_a_new_issue_that_cannot_be_found_is_reported():
+    result, _ = await judged("create_issue", server=build_silent())
+    assert "cleanup failed" in result.error and "if the tool made one, close it" in result.error
+
+
+async def test_field_values_returned_empty_are_an_error():
+    result, _ = await judged("set_issue_fields", gh=FakeGitHub(null_values=True))
+    assert result.outcome is Outcome.ERROR and result.calls == []
 
 
 async def test_cleanup_leaves_other_open_issues_alone():

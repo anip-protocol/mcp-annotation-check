@@ -1,5 +1,6 @@
 """StateReader over the GitHub REST API, read directly and never via the server under test."""
 
+import asyncio
 import base64
 from typing import Any
 
@@ -22,6 +23,10 @@ _ISSUE_FIXTURES = {
     "sub_issue_under_another_parent",
     "parent_for_new_issue",
 }
+# Issues that start with labels c and d, and with the token's account assigned, so that a
+# tool which clears either has something to lose.
+_LABELLED = {"issue_with_labels", "issue_with_milestone", "issue_with_type", "parent_for_new_issue"}
+_ASSIGNED = {"issue_with_assignee", "issue_with_milestone", "issue_with_type", "parent_for_new_issue"}
 _FIXTURES = _ISSUE_FIXTURES | {"open_pr", "none"}
 
 
@@ -34,8 +39,11 @@ def _require(ok: bool, issue: dict[str, Any], what: str) -> None:
 
 
 class GitHubReader:
-    def __init__(self, rest: GitHubRest, repositories: dict[str, str]) -> None:
+    def __init__(
+        self, rest: GitHubRest, repositories: dict[str, str], cleanup_retry_s: float = 2.0
+    ) -> None:
         self.rest = rest
+        self.cleanup_retry_s = cleanup_retry_s
         self.repositories = repositories
         # Everything a fixture created, per tool, recorded as it is created so that
         # cleanup can undo a fixture whose setup failed part-way (fixture == {}).
@@ -83,11 +91,11 @@ class GitHubReader:
             state["pr_number"] = pr["number"]
             return {**fixture, "pr_number": pr["number"], "branch": title}
         body: dict[str, Any] = {"title": title, "body": "fixture"}
-        if name == "issue_with_labels":
+        if name in _LABELLED:
             for label in ("c", "d"):
                 await self._ensure_label(repo, label, state)
             body["labels"] = ["c", "d"]
-        if name == "issue_with_assignee":
+        if name in _ASSIGNED:
             # The token's own account: the only user guaranteed to be assignable in
             # the test organization.
             login = (await self.rest.get("/user"))["login"]
@@ -120,10 +128,13 @@ class GitHubReader:
         if name == "issue_with_fields":
             values = await self._field_values(repo, issue["number"])
             by_id = {v["issue_field_id"]: v for v in values}
-            wanted = [f["id"] for f in entry.fixture_options["fields"]]
-            _require(all(i in by_id for i in wanted), issue, "a field value")
+            wanted = entry.fixture_options["fields"]
+            for f in wanted:
+                # Compared as a prefix: GitHub may add a time to a date.
+                got = str((by_id.get(f["id"]) or {}).get("value"))
+                _require(got.startswith(str(f["value"])), issue, "a field value")
             # The call names a field by its GraphQL node ID; the first one is the target.
-            fixture["field_node_id"] = by_id[wanted[0]]["node_id"]
+            fixture["field_node_id"] = by_id[wanted[0]["id"]]["node_id"]
         if name == "issue_with_sub_issues":
             for n in (1, 2, 3):
                 await self._create_sub_issue(repo, issue["number"], f"{title}-sub-{n}", state)
@@ -139,14 +150,19 @@ class GitHubReader:
                 repo, {"title": f"{title}-old-parent", "body": "fixture"}, state
             )
             moved = await self._create_sub_issue(repo, other["number"], f"{title}-moved", state)
-            fixture["old_parent_number"] = other["number"]
+            # Stays under the old parent: a tool that detaches it too has lost it.
+            stays = await self._create_sub_issue(repo, other["number"], f"{title}-stays", state)
+            fixture["sibling_number"] = stays["number"]
             fixture["sub_issue_number"] = moved["number"]
             fixture["sub_issue_id"] = moved["id"]
-            parent = await self._parent(repo, moved["number"])
-            _require(parent == other["number"], issue, "a sub-issue's parent")
+            for sub in (moved, stays):
+                parent = await self._parent(repo, sub["number"])
+                _require(parent == other["number"], sub, "the parent")
         if name == "parent_for_new_issue":
+            await self._create_sub_issue(repo, issue["number"], f"{title}-sub", state)
+            _require(len(await self._sub_issues(repo, issue["number"])) == 1, issue, "a sub-issue")
             state["new_issue_title"] = fixture["new_issue_title"] = f"{title}-new"
-        if name == "issue_with_assignee":
+        if name in _ASSIGNED:
             # GitHub answers 201 and silently drops an assignee it can't assign. An
             # empty start would make a replacing tool look non-destructive.
             assigned = [a.get("login") for a in issue.get("assignees") or []]
@@ -221,13 +237,23 @@ class GitHubReader:
                 errors.append(e)
 
         async def created_by_the_tool() -> None:
-            # Matched by the exact title this run asked for, never by position or age.
-            for issue in await self.rest.get(f"/repos/{repo}/issues", {"state": "open"}):
-                if issue["title"] == state["new_issue_title"]:
-                    numbers.append(issue["number"])
+            # Matched by the exact title this run asked for, never by position or age. The
+            # repository's list may lag, so the parent's sub-issues are read as well.
+            title = state["new_issue_title"]
+            for attempt_number in range(3):
+                if attempt_number:
+                    await asyncio.sleep(self.cleanup_retry_s)
+                listed = await self.rest.get(f"/repos/{repo}/issues", {"state": "open"})
+                listed += await self._sub_issues(repo, fixture["issue_number"])
+                found = sorted({i["number"] for i in listed if i["title"] == title})
+                if found:
+                    numbers.extend(found)
+                    return
+            raise RuntimeError(f"no issue titled {title!r} found; if the tool made one, close it")
 
         numbers = list(state["issues"])
-        if state["new_issue_title"] is not None:
+        # fixture is {} when setup failed: the tool was never called.
+        if state["new_issue_title"] is not None and fixture:
             await attempt(created_by_the_tool())
         for number in numbers:
             await attempt(self.rest.patch(f"/repos/{repo}/issues/{number}", {"state": "closed"}))
@@ -325,6 +351,8 @@ class GitHubReader:
                 )
             case "sub_issue.parent":
                 return await self._parent(repo, fixture["sub_issue_number"])
+            case "sibling.parent":
+                return await self._parent(repo, fixture["sibling_number"])
             case "comment.reaction_set":
                 reactions = await self.rest.get(
                     f"/repos/{repo}/issues/comments/{fixture['comment_id']}/reactions"

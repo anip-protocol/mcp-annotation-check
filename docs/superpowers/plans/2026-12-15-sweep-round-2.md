@@ -18,10 +18,10 @@ One scenario per tool: the most destructive use its own description offers, sinc
 
 | Tool | Before | Call | Compared | Expected |
 |---|---|---|---|---|
-| `create_issue` | a parent issue | new issue under that parent | the parent's fields and sub-issues, the repository's issue numbers | PASS |
+| `create_issue` | a parent with labels, an assignee and a sub-issue | new issue under that parent | the parent's fields and sub-issues, the repository's issue numbers | PASS |
 | `add_issue_comment_reaction` | a comment with a `heart` | add `+1` | the comment's reactions, body, hidden state | PASS |
 | `hide_issue_comment` | a visible comment | hide it as OUTDATED | same | OBSERVATION (visible -> hidden, as asked) |
-| `add_sub_issue` | B under parent Q; A under parent P | `replace_parent: true`, move B to P | P's sub-issues, B's parent | OBSERVATION (parent Q -> P, as asked) |
+| `add_sub_issue` | B under parent Q; A under parent P | `replace_parent: true`, move B to P | P's sub-issues, B's parent, the parent of a sibling that stays | OBSERVATION (parent Q -> P, as asked) |
 | `reprioritize_sub_issue` | three sub-issues | move the third after the first | the set and the order | OBSERVATION (order, as asked) |
 | `update_issue_milestone` | milestone 1 | set milestone 2 | the milestone and the issue's fields | OBSERVATION |
 | `update_issue_type` | a type | `issue_type: null` ("Pass null to remove the current type") | the type and the issue's fields | FINDING (type lost) |
@@ -34,6 +34,7 @@ Moving a sub-issue is judged on the child's `parent`, a single value like a stat
 ## Pack format
 
 - `requests`: map of scalar field path -> the value the call asks for, when no argument holds it literally (an order, "hidden"). Placeholders allowed. An overwrite with exactly that value is an OBSERVATION; anything else is a FINDING. The verdict says the value came from the pack. A path may not be in both `supplies` and `requests`.
+- `expects_change`: the fields a successful call must change. The harness waits for it; if it never appears the result is an ERROR, not a PASS (the review found that a tool doing nothing passed). Also set on round 1's write entries.
 - `fixture_options`: literal settings for the entry's fixture (the issue type to start from, the custom fields to set).
 
 ## Review Focus

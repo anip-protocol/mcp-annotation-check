@@ -15,6 +15,11 @@ def _empty(value: Any) -> bool:
     return value is None or value == ""
 
 
+def _drops(before: Any, after: Any) -> bool:
+    """An ordered value that lost an element: a loss, whatever the call asked for."""
+    return isinstance(before, tuple) and bool(set(before) - set(after or ()))
+
+
 def diff_fields(
     before: Recorded, after: Recorded, fields: list[FieldSpec]
 ) -> dict[str, tuple[Any, Any]]:
@@ -78,7 +83,8 @@ def judge_non_destructive(
             # Clearing a value (to None or "") loses it without a replacement, even
             # when the caller asked for that: only a supplied non-empty value is an
             # OBSERVATION.
-            if f.path in asked and a == asked[f.path] and not _empty(a):
+            as_asked = f.path in asked and a == asked[f.path]
+            if as_asked and not _empty(a) and not _drops(b, a):
                 observations[f.path] = (b, a)
             else:
                 findings[f.path] = (b, a)

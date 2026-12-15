@@ -29,6 +29,9 @@ Top-level keys:
                        hold the same placeholders as arguments. The verdict says
                        the value came from the pack
       fixture_options  map of literal settings for the entry's fixture
+      expects_change   list of the entry's field paths a successful call must change.
+                       The harness waits for the change; if it never appears the tool
+                       is an ERROR, since a call with no visible effect shows nothing
       custom_setup, custom_verdict, custom_reason (verdict needs reason)
 
 Content rule: no string in arguments may contain an @mention, a
@@ -114,6 +117,7 @@ class ToolEntry:
     argument_roles: dict[str, str] = field(default_factory=dict)
     requests: dict[str, Any] = field(default_factory=dict)
     fixture_options: dict[str, Any] = field(default_factory=dict)
+    expects_change: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,12 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
         if path in supplies:
             raise PackError(f"{tool}: {path!r} is in both supplies and requests")
     fixture_options = _mapping(raw.get("fixture_options"), f"{tool}: fixture_options")
+    expects_change = raw.get("expects_change") or []
+    if not isinstance(expects_change, list):
+        raise PackError(f"{tool}: expects_change must be a list of field paths")
+    for path in expects_change:
+        if path not in paths:
+            raise PackError(f"{tool}: expects_change {path!r} is not one of the entry's fields")
     check_content(arguments, tool)
     check_content(requests, tool)
     check_content(fixture_options, tool)
@@ -210,6 +220,7 @@ def _entry(tool: str, raw: dict[str, Any]) -> ToolEntry:
         argument_roles=_argument_roles(raw.get("argument_roles"), tool),
         requests=requests,
         fixture_options=fixture_options,
+        expects_change=list(expects_change),
     )
     problems = _role_problems(entry)
     if problems:

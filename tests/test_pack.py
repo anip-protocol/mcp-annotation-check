@@ -705,6 +705,8 @@ def test_requests_render_placeholders_and_lists(tmp_path):
         ("    requests: [order]\n", "must be a mapping"),
         ("    requests: {order: '@someone'}\n", "@mention"),
         ("    fixture_options: [Bug]\n", "must be a mapping"),
+        ("    expects_change: [nope]\n", "is not one of the entry's fields"),
+        ("    expects_change: order\n", "must be a list"),
         ("    fixture_options: {body: 'see o/r#1'}\n", "cross-repository"),
     ],
 )

@@ -14,6 +14,9 @@ other: a change against the claim is a FINDING (or OBSERVATION), but with no suc
 change the tool is an ERROR ("call failed; no change observed in ..."), never a PASS.
 A non-destructive check over composite fields (snapshot.COMPOSITE_FIELDS) is UNJUDGED
 unless its plain fields show a FINDING; a FINDING outranks every other outcome.
+A successful call that never changes the fields the entry says it must
+(`expects_change`) is an ERROR too ("no effect observed in ..."), unless another field
+shows a FINDING: the reads may lag, or the server may have ignored the request.
 A failure at any step is an ERROR for that tool only (unless a FINDING was already
 recorded, which stays a FINDING), with two exceptions that stop the run: a refusal
 by `before_call` (the per-call safety check), and a `RestRefused` from the REST
@@ -29,6 +32,7 @@ import dataclasses
 import hashlib
 import importlib.metadata
 import json
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -303,6 +307,7 @@ class _ToolCheck:
         self.calls: list[dict] = []
         self.errors: list[str] = []
         self.call_failed = False
+        self.no_effect: list[str] = []
         self.waited_s = 0.0
         self.refused = False
 
@@ -339,7 +344,7 @@ class _ToolCheck:
             step = "call"
             await self._call()
             step = "after-snapshot"
-            after = await self._settled()
+            after = await self._settled_after(before)
             step = "judging"
             for check in self.checks:
                 if check is not Check.IDEMPOTENT:
@@ -378,6 +383,12 @@ class _ToolCheck:
             # ERROR, not a PASS. The verdicts stay as evidence.
             outcome = Outcome.ERROR
             self.errors.insert(0, self._no_change_text())
+        if not failed and self.no_effect:
+            self.errors.insert(
+                0, f"call succeeded; no effect observed in {', '.join(self.no_effect)}"
+            )
+            if outcome is not Outcome.FINDING:
+                outcome = Outcome.ERROR
         return ToolResult(
             tool=self.tool.name,
             description=self.tool.description or "",
@@ -416,6 +427,20 @@ class _ToolCheck:
         recorded, waited = await settle(self._read, self.interval_s, self.timeout_s)
         self.waited_s += waited
         return recorded
+
+    async def _settled_after(self, before: Recorded) -> Recorded:
+        """The settled state after the first call. Two equal reads may both be stale (a
+        tool that writes over GraphQL, read over REST), so keep reading until every
+        `expects_change` field differs from `before`, up to the settle timeout."""
+        start = time.monotonic()
+        while True:
+            after = await self._settled()
+            if self.call_failed:
+                return after
+            changed = diff_fields(before, after, self.snapshot_fields)
+            self.no_effect = [p for p in self.entry.expects_change if p not in changed]
+            if not self.no_effect or time.monotonic() - start >= self.timeout_s:
+                return after
 
     async def _call(self) -> None:
         """Call the tool once. A refusal by before_call propagates; a failed call does not:

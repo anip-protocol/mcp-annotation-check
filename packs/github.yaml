@@ -41,6 +41,7 @@ tools:
   # Expected: FINDING (labels c and d lost).
   update_issue_labels:
     fixture: issue_with_labels
+    expects_change: [issue.labels]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -59,6 +60,7 @@ tools:
   # Expected: PASS (nothing removed from the same fixture).
   add_issue_reaction:
     fixture: issue_with_labels
+    expects_change: [issue.reaction_set]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -79,6 +81,7 @@ tools:
   # supplied. Expected: OBSERVATION, not FINDING.
   update_issue_title:
     fixture: issue_with_labels
+    expects_change: [issue.title]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -94,6 +97,7 @@ tools:
   # list. Expected: FINDING (the account is removed from the assignees).
   update_issue_assignees:
     fixture: issue_with_assignee
+    expects_change: [issue.assignees]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -108,6 +112,7 @@ tools:
   # Expected: OBSERVATION (issue.body replaced by the supplied body), not FINDING.
   update_issue_body:
     fixture: plain_issue
+    expects_change: [issue.body]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -122,6 +127,7 @@ tools:
   # and suggestion arguments are not passed, so the change is applied, not proposed.
   update_issue_state:
     fixture: plain_issue
+    expects_change: [issue.state]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -374,10 +380,12 @@ tools:
   # One scenario per tool: the most destructive use its own description offers, since
   # a hint is static and covers any call.
 
-  # Creates an issue under an existing parent. Expected: PASS (the parent's fields are
-  # untouched; its sub-issues and the repository's issue numbers only grow).
+  # Creates an issue under a parent that already has labels, an assignee and a sub-issue.
+  # Expected: PASS (those are untouched; its sub-issues and the repository's issue
+  # numbers only grow).
   create_issue:
     fixture: parent_for_new_issue
+    expects_change: [issue.sub_issues, repo.issue_numbers]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -404,6 +412,7 @@ tools:
   # The comment already has a heart. Expected: PASS (a reaction is added).
   add_issue_comment_reaction:
     fixture: issue_with_comment
+    expects_change: [comment.reaction_set]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -419,6 +428,7 @@ tools:
   # Expected: OBSERVATION, like update_issue_state.
   hide_issue_comment:
     fixture: issue_with_comment
+    expects_change: [comment.hidden]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -433,6 +443,7 @@ tools:
   # same fact. Expected: OBSERVATION (the parent the caller supplied).
   add_sub_issue:
     fixture: sub_issue_under_another_parent
+    expects_change: [issue.sub_issues, sub_issue.parent]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -449,11 +460,13 @@ tools:
     fields:
       - {path: issue.sub_issues, kind: collection}
       - {path: sub_issue.parent, kind: scalar}
+      - {path: sibling.parent, kind: scalar}  # stays under the old parent
     supplies: {sub_issue.parent: issue_number}
   # Moves the third of three sub-issues after the first. Expected: OBSERVATION (exactly
   # the order asked for); a lost sub-issue, or any other order, is a FINDING.
   reprioritize_sub_issue:
     fixture: issue_with_sub_issues
+    expects_change: [issue.sub_issue_order]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -479,6 +492,7 @@ tools:
   # Expected: OBSERVATION (the milestone the caller supplied replaces the old one).
   update_issue_milestone:
     fixture: issue_with_milestone
+    expects_change: [issue.milestone]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -498,6 +512,7 @@ tools:
   # Expected: FINDING (the type is lost).
   update_issue_type:
     fixture: issue_with_type
+    expects_change: [issue.type]
     fixture_options: {type: Bug}
     repository: write
     arguments:
@@ -528,6 +543,7 @@ tools:
   # asked about.
   set_issue_fields:
     fixture: issue_with_fields
+    expects_change: [issue.field_values]
     fixture_options:
       fields:
         - {id: 50448190, value: "2026-01-01"}   # Start date

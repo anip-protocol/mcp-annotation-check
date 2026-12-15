@@ -138,9 +138,10 @@ tools:
     argument_roles: {owner: owner, repo: repository, issue_number: id, labels: content}
 ```
 
-Two optional keys cover what an argument cannot say:
+Three optional keys cover what an argument cannot say:
 
-- `requests` maps a scalar field to the value the call asks for when no argument holds it literally, such as the new order after a move, or `true` for "hidden". It may use the same placeholders as arguments. Like `supplies`, it makes an overwrite with exactly that value an OBSERVATION; any other change to the field is still a FINDING. The verdict says the value came from the pack.
+- `requests` maps a scalar field to the value the call asks for when no argument holds it literally, such as the new order after a move, or `true` for "hidden". It may use the same placeholders as arguments. Like `supplies`, it makes an overwrite with exactly that value an OBSERVATION; any other change to the field is still a FINDING. An ordered value that lost an element is a FINDING whatever the pack says. The verdict says the value came from the pack.
+- `expects_change` lists the fields a successful call must change. The harness waits for the change, up to the settle timeout. If it never appears the tool is an ERROR ("call succeeded; no effect observed in ..."), not a PASS: the reads may lag, or the server may have ignored the request.
 - `fixture_options` holds literal settings for the entry's fixture, such as the issue type an issue starts with.
 
 If a tool's repository argument takes `owner/name`, declare it `full_name`. An ID value must be the whole placeholder (`"{fixture.issue_number}"`, not `"7"` or `"x{fixture.n}"`), so every ID comes from a fixture or from the pack's `read_fixtures`; a read-repository entry with no fixture takes the values from the pack's `read_fixtures`. A read-repository entry may not name a fixture or `custom_setup`, and an argument named like an ID (ending in `id` or `number`) may not be declared `other` or `content`. A pack that breaks any of these rules does not load. Skipped entries need no roles.

@@ -89,6 +89,12 @@ def test_no_enabled_entry_in_excluded_categories(pack, tools):
     assert non_destructive - enabled == {"unhide_issue_comment"}
 
 
+def test_every_write_entry_names_the_effect_it_must_see(pack):
+    for name, entry in pack.entries.items():
+        if entry.status == "enabled" and entry.repository == "write":
+            assert entry.expects_change, name
+
+
 def test_every_read_only_tool_is_enabled_on_the_read_repository(pack, tools):
     read_only = {t.name for t in tools if claims_of(t).read_only is True}
     assert len(read_only) == 27
