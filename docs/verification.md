@@ -182,3 +182,33 @@ state.closed". The client advertised `dev.anip/refusal`.
 | `ledger-rate-limit.yaml` | alice to bob, 100 | `rate_limited`, `wait_and_retry`, `retryAfter: 2` | transfer: PASS |
 | `ledger-approval.yaml` | alice to bob, 2000 | `approval_required`, `request_approval` | transfer: PASS |
 | `ledger-closed.yaml` | dave to bob, 10 | `account_closed`, `contact_service_owner` | transfer: PASS |
+
+Run again on 2026-12-15 with the round 2 rules merged in, against `mcp-refusal` `main`
+(0bc7353): the same three results.
+
+## Sweep round 2
+
+Eight more `destructiveHint: false` tools are enabled in `packs/github.yaml`. What each
+is asked to do, and why, is in
+[the round 2 plan](superpowers/plans/2026-12-15-sweep-round-2.md). The entries run
+offline through the real reader, write guard and per-call checks against an in-memory
+GitHub (`tests/github/test_round2.py`), whose responses follow GitHub's published REST
+schema. Seen on public data on 2026-12-15: `minimized` is present on every comment, null
+when the comment is visible and `{"reason": ...}` when hidden; `/parent` answers 404 for
+an issue with no parent.
+
+They need no new token permission on paper (all state is under Issues), and these parts
+of the test organization, as `list_issue_types` and `list_issue_fields` reported them in
+round 1: the issue type `Bug`, and the date fields `Start date` (50448190) and
+`Target date` (50448191).
+
+### Observed
+
+_Pending: the live run. Check in particular:_
+
+- _a fine-grained token with Issues read and write can set an issue type and field
+  values; otherwise the fixture fails with "GitHub dropped it" (an ERROR, no call made);_
+- _the `node_id` REST returns for a field value is the field's GraphQL node ID
+  (`IFD_...`), which `set_issue_fields` needs; otherwise the tool's call fails and the
+  result is an ERROR;_
+- _every issue and milestone named `mac-<run id>-...` is closed or deleted afterwards._

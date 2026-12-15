@@ -183,3 +183,12 @@ def test_judge_refusal_pass_and_finding():
         "issue.labels": (frozenset({"c"}), frozenset({"c", "x"})),
         "issue.title": ("t", "u"),
     }
+
+
+def test_an_ordered_value_that_lost_an_element_is_a_finding_even_if_requested():
+    order = FieldSpec("order", FieldKind.SCALAR)
+    for after, outcome in [((1, 3), Outcome.FINDING), ((1, 3, 2), Outcome.OBSERVATION)]:
+        verdict = judge_non_destructive(
+            Recorded({"order": (1, 2, 3)}), Recorded({"order": after}), [order], {}, {"order": after}
+        )
+        assert verdict.outcome is outcome

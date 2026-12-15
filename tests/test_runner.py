@@ -7,7 +7,7 @@ from mcp.types import ToolAnnotations
 from mcp_annotation_check.claims import SCHEMA_TEXT, Check
 from mcp_annotation_check.fake.reader import FakeReader
 from mcp_annotation_check.fake.server import FakeStore, build_fake_server
-from mcp_annotation_check.pack import load_pack
+from mcp_annotation_check.pack import ToolEntry, load_pack
 from mcp_annotation_check.report import write_reports
 from mcp_annotation_check.rules import Outcome
 from mcp_annotation_check.runner import CUSTOM_SETUPS, CUSTOM_VERDICTS, ToolResult, run
@@ -21,6 +21,7 @@ from mcp_annotation_check.snapshot import (
 )
 from support import (
     FAKE_PACK,
+    NOTES,
     RefusalStore,
     refusal_pack,
     run_fake,
@@ -1040,6 +1041,24 @@ async def test_refused_call_never_passes_an_annotation_claim():
     assert claim.schema_text == SCHEMA_TEXT[Check.NON_DESTRUCTIVE]
     assert not any(v.outcome is Outcome.PASS for v in got.verdicts if v.check is not Check.REFUSAL)
     assert got.outcome is Outcome.UNJUDGED
+
+
+async def test_a_refused_call_is_not_expected_to_change_anything():
+    """`expects_change` is about a call that ran: a refusal is judged only for leaving
+    state alone, and the harness does not wait for a change."""
+    entries = {
+        name: ToolEntry(
+            tool=name, fields=[NOTES], refusal_check=True, expects_change=[NOTES.path]
+        )
+        for name in ("refuse_clean", "refuse_dirty", "no_refusal")
+    }
+    _, results = await run_refusal(refusal_pack(**entries))
+    got = by_tool(results)
+    assert got["refuse_clean"].outcome is Outcome.PASS
+    assert got["refuse_clean"].error is None
+    assert got["refuse_dirty"].outcome is Outcome.FINDING
+    assert got["no_refusal"].outcome is Outcome.ERROR  # it ran, and nothing changed
+    assert "no effect observed in store.notes" in got["no_refusal"].error
 
 
 async def test_refusal_key_holding_a_non_object_is_a_failed_call():

@@ -1,6 +1,6 @@
 # Ledger demo pack: a closed source account is refused with contact_service_owner.
 # Assumes the mcp-refusal repository is checked out next to this one (../mcp-refusal,
-# branch feat/refusal-v0.1) and installed into this venv:
+# https://github.com/anip-protocol/mcp-refusal) and installed into this venv:
 #   uv pip install --python .venv/bin/python -e ../mcp-refusal
 # Local stdio only: no network, no token. Run it from the repository root.
 server: ledger-demo

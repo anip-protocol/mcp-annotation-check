@@ -26,9 +26,9 @@ Full report, with every call and before/after diff: [results/2026-11-26-github-m
 
 ## Status
 
-Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, round 1) and the first live sweep above.
+Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, rounds 1 and 2) and the first live sweep above (round 1).
 
-Not done yet: round 2 of the GitHub pack (the nine untested `destructiveHint: false` tools), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
+Not done yet: the live run of round 2 (eight of the nine untested `destructiveHint: false` tools; `unhide_issue_comment` needs a hidden comment, which GitHub's REST API cannot create), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
 
 ## Only explicit claims are tested
 
@@ -128,7 +128,7 @@ launch:
   initial_state: {alice: 5000, bob: 0, dave: 100, closed: [dave]}
 ```
 
-The ledger demo lives in the `mcp-refusal` repository (branch `feat/refusal-v0.1`), checked out next to this one. Install it into this venv (a dev step, not a dependency), then, from the repository root, run the three packs, one per refusal the demo can give:
+The ledger demo lives in the [`mcp-refusal`](https://github.com/anip-protocol/mcp-refusal) repository; check it out next to this one. Install it into this venv (a dev step, not a dependency), then, from the repository root, run the three packs, one per refusal the demo can give:
 
 ```
 uv pip install --python .venv/bin/python -e ../mcp-refusal
@@ -165,6 +165,12 @@ tools:
     argument_roles: {owner: owner, repo: repository, issue_number: id, labels: content}
 ```
 
+Three optional keys cover what an argument cannot say:
+
+- `requests` maps a scalar field to the value the call asks for when no argument holds it literally, such as the new order after a move, or `true` for "hidden". It may use the same placeholders as arguments. Like `supplies`, it makes an overwrite with exactly that value an OBSERVATION; any other change to the field is still a FINDING. An ordered value that lost an element is a FINDING whatever the pack says. The verdict says the value came from the pack.
+- `expects_change` lists the fields a successful call must change. The harness waits for the change, up to the settle timeout. If it never appears the tool is an ERROR ("call succeeded; no effect observed in ..."), not a PASS: the reads may lag, or the server may have ignored the request.
+- `fixture_options` holds literal settings for the entry's fixture, such as the issue type an issue starts with.
+
 If a tool's repository argument takes `owner/name`, declare it `full_name`. An ID value must be the whole placeholder (`"{fixture.issue_number}"`, not `"7"` or `"x{fixture.n}"`), so every ID comes from a fixture or from the pack's `read_fixtures`; a read-repository entry with no fixture takes the values from the pack's `read_fixtures`. A read-repository entry may not name a fixture or `custom_setup`, and an argument named like an ID (ending in `id` or `number`) may not be declared `other` or `content`. A pack that breaks any of these rules does not load. Skipped entries need no roles.
 
 An enabled entry must name a repository through an `owner`, `repository`, `full_name` or `repository_id` argument, unless the pack puts it on one of two lists:
@@ -195,14 +201,14 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 
 - **PASS**: every call succeeded and the observed state matched the claim.
 - **FINDING**: the tool did something its annotation says it does not. This includes a non-destructive tool that lost a value that was already there, and a non-destructive tool that removed an element the caller listed. Removal is never additive.
-- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied.
+- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied, or with the one value the pack says the call asks for (the verdict says which).
 - **SKIPPED**: no check ran, with the reason (for example "no pack entry yet" for a tool the server lists that the pack does not mention).
 - **ERROR**: the harness could not reach a verdict (a failed REST call with its HTTP status, state that did not settle within the timeout, a pack entry naming a tool the server does not list), or a call failed and no change counting against the claim was observed ("call failed; no change observed in ...", with the call's error; the checks are kept as evidence). A failed call that changed nothing has not shown the claim true. An ERROR is not a pass.
 - **UNJUDGED**: the harness cannot judge this field yet, or the server refused the call (see [Refusals](#refusals)), which is not a failed call. A non-destructive check over a field whose elements are whole objects (an issue's comments, a repository's refs, issues or labels) judges the other fields as usual. If those show a finding, the result is FINDING (the detail names the composite fields it did not judge). Otherwise it is UNJUDGED, naming them: editing one object in place would look like a loss. Read-only and idempotent checks still compare these fields. The coverage table counts UNJUDGED separately.
 
 ### Refusals
 
-A server that supports the `dev.anip/refusal` extension answers a call it will not perform with an error result carrying a refusal object in `_meta` under `dev.anip/refusal`. Attaching one asserts the tool made no change, so the harness checks that claim with a `refusal` verdict, quoting "A server that attaches a dev.anip/refusal object asserts the tool made no change." The harness only looks for an object at that key; it does not validate its contents (a key holding anything else, such as a string, is an ordinary failed call).
+A server that supports the [`dev.anip/refusal`](https://github.com/anip-protocol/mcp-refusal/blob/main/spec/refusal.md) extension answers a call it will not perform with an error result carrying a refusal object in `_meta` under `dev.anip/refusal`. Attaching one asserts the tool made no change, so the harness checks that claim with a `refusal` verdict, quoting "A server that attaches a dev.anip/refusal object asserts the tool made no change." The harness only looks for an object at that key; it does not validate its contents (a key holding anything else, such as a string, is an ordinary failed call).
 
 - The `refusal` verdict compares the before/after snapshots of the refused call over the fields the tool's checks compare; with `refusal_check: true`, the entry's own `fields` are compared too. Any change is a FINDING ("refusal changed state: ..."), otherwise PASS ("no change observed in ..."); with no fields to compare it is UNJUDGED. For an idempotent check, a refused first call is not repeated; if only the second call is refused, the verdict compares the state before and after that second call.
 - A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check that depends on it is UNJUDGED (`idempotent` if either of its two calls was refused), "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING, or UNJUDGED when no refusal object came back or there is nothing to compare, or ERROR when the call failed without a refusal object.
