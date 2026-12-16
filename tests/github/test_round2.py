@@ -28,6 +28,9 @@ PACK = load_pack(Path(__file__).resolve().parents[2] / "packs" / "github.yaml")
 REPO = PACK.repositories["write"]
 TOOLS = Path(__file__).resolve().parents[1] / "data" / "tools-v2.3.0.json"
 NOW = "2026-01-01T00:00:00Z"
+# GraphQL node ID of a field -> its REST ID, as list_issue_fields reported them. REST's
+# node_id on a field value is the value's own ID (IFDV_...), which the tool refuses.
+FIELD_IDS = {"IFD_kgDOAwHHPg": 50448190, "IFD_kgDOAwHHPw": 50448191}
 CLAIM = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False)
 
 
@@ -138,7 +141,7 @@ class FakeGitHub:
                 self.lag -= 1
                 current = self.stale[n]
             return 200, [
-                {"issue_field_id": i, "issue_field_name": names[i], "node_id": f"IFD_{i}",
+                {"issue_field_id": i, "issue_field_name": names[i], "node_id": f"IFDV_{n}_{i}",
                  "value": None if self.null_values else v}
                 for i, v in current.items()
             ]
@@ -225,7 +228,9 @@ def build(gh: FakeGitHub, broken: str) -> MCPServer:
         gh.stale[issue_number] = dict(gh.values[issue_number])
         for f in fields:
             assert f["delete"] is True
-            del gh.values[issue_number][int(f["field_id"].removeprefix("IFD_"))]
+            if f["field_id"] not in FIELD_IDS:
+                raise ValueError(f"Issue field with id {f['field_id']} not found.")
+            del gh.values[issue_number][FIELD_IDS[f["field_id"]]]
         if broken:
             gh.values[issue_number] = {}
         return "ok"

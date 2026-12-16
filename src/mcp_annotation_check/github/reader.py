@@ -134,7 +134,9 @@ class GitHubReader:
                 got = str((by_id.get(f["id"]) or {}).get("value"))
                 _require(got.startswith(str(f["value"])), issue, "a field value")
             # The call names a field by its GraphQL node ID; the first one is the target.
-            fixture["field_node_id"] = by_id[wanted[0]["id"]]["node_id"]
+            # It comes from the pack: the node_id REST gives here is the value's, not
+            # the field's, and the tool does not find it.
+            fixture["field_node_id"] = wanted[0]["node_id"]
         if name == "issue_with_sub_issues":
             for n in (1, 2, 3):
                 await self._create_sub_issue(repo, issue["number"], f"{title}-sub-{n}", state)
