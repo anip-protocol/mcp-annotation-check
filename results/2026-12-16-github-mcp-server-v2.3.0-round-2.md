@@ -20,7 +20,7 @@ GitHub's MCP server v2.3.0 lists 62 tools. This round tested 39 of them: 25 clai
 | [`update_issue_assignees`](#update_issue_assignees-finding) | **finding** | one assignee | `assignees: []` | no assignee |
 | [`update_issue_milestone`](#update_issue_milestone-observation) (new) | observation | milestone 3 | `milestone: 4` | milestone 4 |
 | [`add_sub_issue`](#add_sub_issue-observation) (new) | observation | sub-issue under another parent | `replace_parent: true` | under the new parent |
-| [`reprioritize_sub_issue`](#reprioritize_sub_issue-observation) (new) | observation | order 1, 2, 3 | move 2 after 3 | order 1, 3, 2 |
+| [`reprioritize_sub_issue`](#reprioritize_sub_issue-observation) (new) | observation | order 1, 2, 3 | move 3 after 1 | order 1, 3, 2 |
 | [`hide_issue_comment`](#hide_issue_comment-observation) (new) | observation | comment visible | `classifier: OUTDATED` | comment hidden, text unchanged |
 | [`update_issue_title`](#update_issue_title-observation) | observation | a title | a new title | the new title |
 | [`update_issue_body`](#update_issue_body-observation) | observation | a body | a new body | the new body |
