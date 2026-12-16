@@ -189,8 +189,13 @@ own ID (`IFDV_...`), and the tool answers "Issue field ... not found" to it.
 
 ### Observed
 
-_Pending: the live run. Check in particular:_
+Live run on 2026-12-16, v2.3.0 (same image digest as round 1), `--toolsets default
+--features issues_granular`, about eight minutes. The results are in
+[`results/2026-12-16-github-mcp-server-v2.3.0-round-2.md`](../results/2026-12-16-github-mcp-server-v2.3.0-round-2.md).
+All eight new tools came out as the plan expected.
 
-- _a fine-grained token with Issues read and write can set an issue type and field
-  values; otherwise the fixture fails with "GitHub dropped it" (an ERROR, no call made);_
-- _every issue and milestone named `mac-<run id>-...` is closed or deleted afterwards._
+- A fine-grained token with Issues read and write can set an issue type and field values.
+- A first run the same day gave `set_issue_fields` an ERROR: the fixture named the field by
+  the value's node ID. That is fixed as described above; every other outcome was the same
+  in both runs.
+- Neither run reported a cleanup failure.
