@@ -202,13 +202,19 @@ of the test organization, as `list_issue_types` and `list_issue_fields` reported
 round 1: the issue type `Bug`, and the date fields `Start date` (50448190) and
 `Target date` (50448191).
 
+`set_issue_fields` names a field by its GraphQL node ID (`IFD_...`). The pack holds those
+IDs, from `list_issue_fields`: the `node_id` REST returns for a field value is the value's
+own ID (`IFDV_...`), and the tool answers "Issue field ... not found" to it.
+
 ### Observed
 
-_Pending: the live run. Check in particular:_
+Live run on 2026-12-16, v2.3.0 (same image digest as round 1), `--toolsets default
+--features issues_granular`, about eight minutes. The results are in
+[`results/2026-12-16-github-mcp-server-v2.3.0-round-2.md`](../results/2026-12-16-github-mcp-server-v2.3.0-round-2.md).
+All eight new tools came out as the plan expected.
 
-- _a fine-grained token with Issues read and write can set an issue type and field
-  values; otherwise the fixture fails with "GitHub dropped it" (an ERROR, no call made);_
-- _the `node_id` REST returns for a field value is the field's GraphQL node ID
-  (`IFD_...`), which `set_issue_fields` needs; otherwise the tool's call fails and the
-  result is an ERROR;_
-- _every issue and milestone named `mac-<run id>-...` is closed or deleted afterwards._
+- A fine-grained token with Issues read and write can set an issue type and field values.
+- A first run the same day gave `set_issue_fields` an ERROR: the fixture named the field by
+  the value's node ID. That is fixed as described above; every other outcome was the same
+  in both runs.
+- Neither run reported a cleanup failure.

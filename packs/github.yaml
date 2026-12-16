@@ -546,8 +546,8 @@ tools:
     expects_change: [issue.field_values]
     fixture_options:
       fields:
-        - {id: 50448190, value: "2026-01-01"}   # Start date
-        - {id: 50448191, value: "2026-02-01"}   # Target date
+        - {id: 50448190, node_id: IFD_kgDOAwHHPg, value: "2026-01-01"}   # Start date
+        - {id: 50448191, node_id: IFD_kgDOAwHHPw, value: "2026-02-01"}   # Target date
     repository: write
     arguments:
       owner: "{repo.owner}"

@@ -8,27 +8,32 @@ Licence: Apache-2.0.
 
 ## Results
 
-First sweep, 26 November 2026: GitHub's MCP server v2.3.0 (`ghcr.io/github/github-mcp-server:v2.3.0`, local stdio, `--toolsets default --features issues_granular`). It lists 62 tools.
+Latest sweep, 16 December 2026: GitHub's MCP server v2.3.0 (`ghcr.io/github/github-mcp-server:v2.3.0`, local stdio, `--toolsets default --features issues_granular`). It lists 62 tools.
 
 | Claim | Tools claiming it | Tested | Result |
 |---|---|---|---|
 | `readOnlyHint: true` | 27 | 25 | all 25 pass |
-| `destructiveHint: false` | 15 | 6 | 2 findings, 3 observations, 1 pass |
+| `destructiveHint: false` | 15 | 14 | 4 findings, 7 observations, 3 passes |
 | `idempotentHint: true` | 1 | 0 | skipped: the tool starts Copilot work |
 
-- **`update_issue_labels`** claims `destructiveHint: false`. The issue's labels `c` and `d` were replaced by `a`. Its own description says "This replaces the current labels with the provided list." Reproduced in three runs.
-- **`update_issue_assignees`** makes the same claim. `assignees: []` removed the existing assignee. Reproduced in two runs.
-- **Observations:** `update_issue_title`, `update_issue_body` and `update_issue_state` overwrite a single value with exactly what the caller supplied. Whether that counts as "only additive updates" is an [open question to the Tool Annotations Interest Group](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7184047670).
+The four findings claim `destructiveHint: false` but can remove what was there:
 
-Not tested yet: two team tools (they need organization permissions), and nine `destructiveHint: false` tools whose effects the harness does not compare yet (new issues, comment reactions, milestones, sub-issues, hidden comments, issue fields and types). A pass means no counterexample on these fixtures, not proof, and the results apply to this image and configuration only.
+- **`update_issue_labels`**: labels `c` and `d` were replaced by `a`.
+- **`update_issue_assignees`**: `assignees: []` removed the existing assignee.
+- **`update_issue_type`**: `issue_type: null` removed the type `Bug`.
+- **`set_issue_fields`**: `delete: true` removed the field value it named.
 
-Full report, with every call and before/after diff: [results/2026-11-26-github-mcp-server-v2.3.0-round-1.md](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md). Posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
+Each did what the caller asked and what its own description or schema says; only the annotation is wrong. The seven observations overwrite a single value with exactly what the caller asked for. Whether that counts as "only additive updates" is an [open question](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7184047670).
+
+Not tested: two team tools (they need organization permissions), and `unhide_issue_comment` (it needs a hidden comment, which GitHub's REST API cannot create). A pass means no counterexample on these fixtures, not proof, and the results apply to this image and configuration only.
+
+Full reports, with every call and before/after diff: [round 2](results/2026-12-16-github-mcp-server-v2.3.0-round-2.md) and [round 1](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md), which also has a [table with one row per claim](results/2026-11-26-github-mcp-server-v2.3.0-round-1-by-claim.md). Round 1 was posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
 
 ## Status
 
-Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, rounds 1 and 2) and the first live sweep above (round 1).
+Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, rounds 1 and 2) and two live sweeps.
 
-Not done yet: the live run of round 2 (eight of the nine untested `destructiveHint: false` tools; `unhide_issue_comment` needs a hidden comment, which GitHub's REST API cannot create), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
+Not done yet: the live checks still marked Pending in [docs/verification.md](docs/verification.md).
 
 ## Only explicit claims are tested
 
