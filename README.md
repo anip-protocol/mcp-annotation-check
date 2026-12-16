@@ -27,7 +27,7 @@ Each did what the caller asked and what its own description or schema says; only
 
 Not tested: two team tools (they need organization permissions), and `unhide_issue_comment` (it needs a hidden comment, which GitHub's REST API cannot create). A pass means no counterexample on these fixtures, not proof, and the results apply to this image and configuration only.
 
-Full reports, with every call and before/after diff: [round 2](results/2026-12-16-github-mcp-server-v2.3.0-round-2.md) and [round 1](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md). Round 1 was posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
+Full reports, with every call and before/after diff: [round 2](results/2026-12-16-github-mcp-server-v2.3.0-round-2.md) and [round 1](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md), which also has a [table with one row per claim](results/2026-11-26-github-mcp-server-v2.3.0-round-1-by-claim.md). Round 1 was posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
 
 ## Status
 
