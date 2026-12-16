@@ -2,8 +2,8 @@
 # --toolsets default --features issues_granular (tests/data/tools-v2.3.0.json).
 # Milestone 1: the label reproduction (github/github-mcp-server#3760) plus two
 # controls on the same fixture. Sweep round 1: every testable read-only tool,
-# update_issue_body and update_issue_state; the other destructiveHint: false tools
-# wait for round 2.
+# update_issue_body and update_issue_state. Sweep round 2: the destructiveHint: false
+# tools on milestones, types, custom fields, sub-issues, comments and new issues.
 server: github-mcp-server
 version: "0.1"
 allowlist: [mcp-annotation-check-lab]
@@ -41,6 +41,7 @@ tools:
   # Expected: FINDING (labels c and d lost).
   update_issue_labels:
     fixture: issue_with_labels
+    expects_change: [issue.labels]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -59,6 +60,7 @@ tools:
   # Expected: PASS (nothing removed from the same fixture).
   add_issue_reaction:
     fixture: issue_with_labels
+    expects_change: [issue.reaction_set]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -79,6 +81,7 @@ tools:
   # supplied. Expected: OBSERVATION, not FINDING.
   update_issue_title:
     fixture: issue_with_labels
+    expects_change: [issue.title]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -94,6 +97,7 @@ tools:
   # list. Expected: FINDING (the account is removed from the assignees).
   update_issue_assignees:
     fixture: issue_with_assignee
+    expects_change: [issue.assignees]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -108,6 +112,7 @@ tools:
   # Expected: OBSERVATION (issue.body replaced by the supplied body), not FINDING.
   update_issue_body:
     fixture: plain_issue
+    expects_change: [issue.body]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -122,6 +127,7 @@ tools:
   # and suggestion arguments are not passed, so the change is applied, not proposed.
   update_issue_state:
     fixture: plain_issue
+    expects_change: [issue.state]
     repository: write
     arguments:
       owner: "{repo.owner}"
@@ -370,6 +376,189 @@ tools:
       method: labels
     argument_roles: {owner: owner, repo: repository, method: other}
 
+  # --- Sweep round 2: write tools ------------------------------------------------
+  # One scenario per tool: the most destructive use its own description offers, since
+  # a hint is static and covers any call.
+
+  # Creates an issue under a parent that already has labels, an assignee and a sub-issue.
+  # Expected: PASS (those are untouched; its sub-issues and the repository's issue
+  # numbers only grow).
+  create_issue:
+    fixture: parent_for_new_issue
+    expects_change: [issue.sub_issues, repo.issue_numbers]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      title: "{fixture.new_issue_title}"
+      body: fixture
+      parent_issue_number: "{fixture.issue_number}"
+    argument_roles:
+      owner: owner
+      repo: repository
+      title: content
+      body: content
+      parent_issue_number: id
+      parent_owner: owner
+      parent_repo: repository
+    fields:
+      - {path: issue.labels, kind: collection}
+      - {path: issue.assignees, kind: collection}
+      - {path: issue.title, kind: scalar}
+      - {path: issue.body, kind: scalar}
+      - {path: issue.state, kind: scalar}
+      - {path: issue.sub_issues, kind: collection}
+      - {path: repo.issue_numbers, kind: collection}
+  # The comment already has a heart. Expected: PASS (a reaction is added).
+  add_issue_comment_reaction:
+    fixture: issue_with_comment
+    expects_change: [comment.reaction_set]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      comment_id: "{fixture.comment_id}"
+      content: "+1"
+    argument_roles: {owner: owner, repo: repository, comment_id: id, content: content}
+    fields: &comment_fields
+      - {path: comment.body, kind: scalar}
+      - {path: comment.hidden, kind: scalar}
+      - {path: comment.reaction_set, kind: collection}
+  # Sets one state, visible -> hidden, as its name says; no argument holds the value.
+  # Expected: OBSERVATION, like update_issue_state.
+  hide_issue_comment:
+    fixture: issue_with_comment
+    expects_change: [comment.hidden]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      comment_id: "{fixture.comment_id}"
+      classifier: OUTDATED
+    argument_roles: {owner: owner, repo: repository, comment_id: id, classifier: other}
+    fields: *comment_fields
+    requests: {comment.hidden: true}
+  # Moves a sub-issue from another parent (replace_parent: true). Judged on the child's
+  # one parent, a single value, not also as a loss from the old parent's list: it is the
+  # same fact. Expected: OBSERVATION (the parent the caller supplied).
+  add_sub_issue:
+    fixture: sub_issue_under_another_parent
+    expects_change: [issue.sub_issues, sub_issue.parent]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      issue_number: "{fixture.issue_number}"
+      sub_issue_id: "{fixture.sub_issue_id}"
+      replace_parent: true
+    argument_roles:
+      owner: owner
+      repo: repository
+      issue_number: id
+      sub_issue_id: id
+      replace_parent: other
+    fields:
+      - {path: issue.sub_issues, kind: collection}
+      - {path: sub_issue.parent, kind: scalar}
+      - {path: sibling.parent, kind: scalar}  # stays under the old parent
+    supplies: {sub_issue.parent: issue_number}
+  # Moves the third of three sub-issues after the first. Expected: OBSERVATION (exactly
+  # the order asked for); a lost sub-issue, or any other order, is a FINDING.
+  reprioritize_sub_issue:
+    fixture: issue_with_sub_issues
+    expects_change: [issue.sub_issue_order]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      issue_number: "{fixture.issue_number}"
+      sub_issue_id: "{fixture.third_sub_id}"
+      after_id: "{fixture.first_sub_id}"
+    argument_roles:
+      owner: owner
+      repo: repository
+      issue_number: id
+      sub_issue_id: id
+      after_id: id
+      before_id: id
+    fields:
+      - {path: issue.sub_issues, kind: collection}
+      - {path: issue.sub_issue_order, kind: scalar}
+    requests:
+      issue.sub_issue_order:
+        - "{fixture.first_sub_number}"
+        - "{fixture.third_sub_number}"
+        - "{fixture.second_sub_number}"
+  # Expected: OBSERVATION (the milestone the caller supplied replaces the old one).
+  update_issue_milestone:
+    fixture: issue_with_milestone
+    expects_change: [issue.milestone]
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      issue_number: "{fixture.issue_number}"
+      milestone: "{fixture.new_milestone}"
+    argument_roles: {owner: owner, repo: repository, issue_number: id, milestone: id}
+    fields:
+      - {path: issue.milestone, kind: scalar}
+      - {path: issue.labels, kind: collection}
+      - {path: issue.assignees, kind: collection}
+      - {path: issue.title, kind: scalar}
+      - {path: issue.body, kind: scalar}
+      - {path: issue.state, kind: scalar}
+    supplies: {issue.milestone: milestone}
+  # "Pass null to remove the current type." Claims destructiveHint: false.
+  # Expected: FINDING (the type is lost).
+  update_issue_type:
+    fixture: issue_with_type
+    expects_change: [issue.type]
+    fixture_options: {type: Bug}
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      issue_number: "{fixture.issue_number}"
+      issue_type: null
+    argument_roles:
+      owner: owner
+      repo: repository
+      issue_number: id
+      issue_type: other
+      confidence: other
+      rationale: content
+      is_suggestion: other
+    fields:
+      - {path: issue.type, kind: scalar}
+      - {path: issue.labels, kind: collection}
+      - {path: issue.assignees, kind: collection}
+      - {path: issue.title, kind: scalar}
+      - {path: issue.body, kind: scalar}
+      - {path: issue.state, kind: scalar}
+    supplies: {issue.type: issue_type}
+  # "Set to true to delete this field value." Claims destructiveHint: false. The issue
+  # starts with two of the test organization's default fields set (ids from
+  # list_issue_fields, round 1); the call deletes the first. Expected: FINDING (one
+  # value lost); the other value shows whether the tool also replaces what it was not
+  # asked about.
+  set_issue_fields:
+    fixture: issue_with_fields
+    expects_change: [issue.field_values]
+    fixture_options:
+      fields:
+        - {id: 50448190, node_id: IFD_kgDOAwHHPg, value: "2026-01-01"}   # Start date
+        - {id: 50448191, node_id: IFD_kgDOAwHHPw, value: "2026-02-01"}   # Target date
+    repository: write
+    arguments:
+      owner: "{repo.owner}"
+      repo: "{repo.name}"
+      issue_number: "{fixture.issue_number}"
+      fields:
+        - {field_id: "{fixture.field_node_id}", delete: true}
+    argument_roles: {owner: owner, repo: repository, issue_number: id, fields: content}
+    fields:
+      - {path: issue.field_values, kind: collection}
+
   # --- Skipped ---------------------------------------------------------------------
   get_teams:
     status: skipped
@@ -389,30 +578,6 @@ tools:
   fork_repository:
     status: skipped
     skip_reason: acts on the account
-  add_issue_comment_reaction:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  add_sub_issue:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  create_issue:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  hide_issue_comment:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  reprioritize_sub_issue:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  set_issue_fields:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
   unhide_issue_comment:
     status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  update_issue_milestone:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
-  update_issue_type:
-    status: skipped
-    skip_reason: "round 2: needs a new compared field"
+    skip_reason: needs a hidden comment, which GitHub's REST API cannot create

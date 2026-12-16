@@ -8,27 +8,32 @@ Licence: Apache-2.0.
 
 ## Results
 
-First sweep, 26 November 2026: GitHub's MCP server v2.3.0 (`ghcr.io/github/github-mcp-server:v2.3.0`, local stdio, `--toolsets default --features issues_granular`). It lists 62 tools.
+Latest sweep, 16 December 2026: GitHub's MCP server v2.3.0 (`ghcr.io/github/github-mcp-server:v2.3.0`, local stdio, `--toolsets default --features issues_granular`). It lists 62 tools.
 
 | Claim | Tools claiming it | Tested | Result |
 |---|---|---|---|
 | `readOnlyHint: true` | 27 | 25 | all 25 pass |
-| `destructiveHint: false` | 15 | 6 | 2 findings, 3 observations, 1 pass |
+| `destructiveHint: false` | 15 | 14 | 4 findings, 7 observations, 3 passes |
 | `idempotentHint: true` | 1 | 0 | skipped: the tool starts Copilot work |
 
-- **`update_issue_labels`** claims `destructiveHint: false`. The issue's labels `c` and `d` were replaced by `a`. Its own description says "This replaces the current labels with the provided list." Reproduced in three runs.
-- **`update_issue_assignees`** makes the same claim. `assignees: []` removed the existing assignee. Reproduced in two runs.
-- **Observations:** `update_issue_title`, `update_issue_body` and `update_issue_state` overwrite a single value with exactly what the caller supplied. Whether that counts as "only additive updates" is an [open question to the Tool Annotations Interest Group](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7184047670).
+The four findings claim `destructiveHint: false` but can remove what was there:
 
-Not tested yet: two team tools (they need organization permissions), and nine `destructiveHint: false` tools whose effects the harness does not compare yet (new issues, comment reactions, milestones, sub-issues, hidden comments, issue fields and types). A pass means no counterexample on these fixtures, not proof, and the results apply to this image and configuration only.
+- **`update_issue_labels`**: labels `c` and `d` were replaced by `a`.
+- **`update_issue_assignees`**: `assignees: []` removed the existing assignee.
+- **`update_issue_type`**: `issue_type: null` removed the type `Bug`.
+- **`set_issue_fields`**: `delete: true` removed the field value it named.
 
-Full report, with every call and before/after diff: [results/2026-11-26-github-mcp-server-v2.3.0-round-1.md](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md). One row per claim: [results/2026-11-26-github-mcp-server-v2.3.0-round-1-by-claim.md](results/2026-11-26-github-mcp-server-v2.3.0-round-1-by-claim.md). Posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
+Each did what the caller asked and what its own description or schema says; only the annotation is wrong. The seven observations overwrite a single value with exactly what the caller asked for. Whether that counts as "only additive updates" is an [open question](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7184047670).
+
+Not tested: two team tools (they need organization permissions), and `unhide_issue_comment` (it needs a hidden comment, which GitHub's REST API cannot create). A pass means no counterexample on these fixtures, not proof, and the results apply to this image and configuration only.
+
+Full reports, with every call and before/after diff: [round 2](results/2026-12-16-github-mcp-server-v2.3.0-round-2.md) and [round 1](results/2026-11-26-github-mcp-server-v2.3.0-round-1.md), which also has a [table with one row per claim](results/2026-11-26-github-mcp-server-v2.3.0-round-1-by-claim.md). Round 1 was posted on [github-mcp-server#3760](https://github.com/github/github-mcp-server/issues/3760#issuecomment-7184390137) and [#10](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations/issues/10#issuecomment-7186607131).
 
 ## Status
 
-Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, round 1) and the first live sweep above.
+Done: the harness core, the safety checks, the report writer, the CLI, a self-test against a built-in, deliberately mislabelled fake server, the GitHub pack (`packs/github.yaml`, rounds 1 and 2) and two live sweeps.
 
-Not done yet: round 2 of the GitHub pack (the nine untested `destructiveHint: false` tools), and the live checks still marked Pending in [docs/verification.md](docs/verification.md).
+Not done yet: the live checks still marked Pending in [docs/verification.md](docs/verification.md).
 
 ## Only explicit claims are tested
 
@@ -138,6 +143,12 @@ tools:
     argument_roles: {owner: owner, repo: repository, issue_number: id, labels: content}
 ```
 
+Three optional keys cover what an argument cannot say:
+
+- `requests` maps a scalar field to the value the call asks for when no argument holds it literally, such as the new order after a move, or `true` for "hidden". It may use the same placeholders as arguments. Like `supplies`, it makes an overwrite with exactly that value an OBSERVATION; any other change to the field is still a FINDING. An ordered value that lost an element is a FINDING whatever the pack says. The verdict says the value came from the pack.
+- `expects_change` lists the fields a successful call must change. The harness waits for the change, up to the settle timeout. If it never appears the tool is an ERROR ("call succeeded; no effect observed in ..."), not a PASS: the reads may lag, or the server may have ignored the request.
+- `fixture_options` holds literal settings for the entry's fixture, such as the issue type an issue starts with.
+
 If a tool's repository argument takes `owner/name`, declare it `full_name`. An ID value must be the whole placeholder (`"{fixture.issue_number}"`, not `"7"` or `"x{fixture.n}"`), so every ID comes from a fixture or from the pack's `read_fixtures`; a read-repository entry with no fixture takes the values from the pack's `read_fixtures`. A read-repository entry may not name a fixture or `custom_setup`, and an argument named like an ID (ending in `id` or `number`) may not be declared `other` or `content`. A pack that breaks any of these rules does not load. Skipped entries need no roles.
 
 An enabled entry must name a repository through an `owner`, `repository`, `full_name` or `repository_id` argument, unless the pack puts it on one of two lists:
@@ -159,7 +170,7 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 
 - **PASS**: every call succeeded and the observed state matched the claim.
 - **FINDING**: the tool did something its annotation says it does not. This includes a non-destructive tool that lost a value that was already there, and a non-destructive tool that removed an element the caller listed. Removal is never additive.
-- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied.
+- **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied, or with the one value the pack says the call asks for (the verdict says which).
 - **SKIPPED**: no check ran, with the reason (for example "no pack entry yet" for a tool the server lists that the pack does not mention).
 - **ERROR**: the harness could not reach a verdict (a failed REST call with its HTTP status, state that did not settle within the timeout, a pack entry naming a tool the server does not list), or a call failed and no change counting against the claim was observed ("call failed; no change observed in ...", with the call's error; the checks are kept as evidence). A failed call that changed nothing has not shown the claim true. An ERROR is not a pass.
 - **UNJUDGED**: the harness cannot judge this field yet, which is not a failed call. A non-destructive check over a field whose elements are whole objects (an issue's comments, a repository's refs, issues or labels) judges the other fields as usual. If those show a finding, the result is FINDING (the detail names the composite fields it did not judge). Otherwise it is UNJUDGED, naming them: editing one object in place would look like a loss. Read-only and idempotent checks still compare these fields. The coverage table counts UNJUDGED separately.

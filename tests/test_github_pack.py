@@ -4,6 +4,7 @@ Offline: no token, no Docker, no network.
 """
 
 import json
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ EXCLUDED_OUTSIDE = {
     "create_repository",
     "fork_repository",
 }
-# The only destructiveHint: false tools enabled in round 1.
+# The destructiveHint: false tools enabled in rounds 1 and 2: all but one.
 ENABLED_NON_DESTRUCTIVE = {
     "update_issue_labels",
     "add_issue_reaction",
@@ -34,6 +35,14 @@ ENABLED_NON_DESTRUCTIVE = {
     "update_issue_assignees",
     "update_issue_body",
     "update_issue_state",
+    "create_issue",
+    "add_issue_comment_reaction",
+    "hide_issue_comment",
+    "add_sub_issue",
+    "reprioritize_sub_issue",
+    "update_issue_milestone",
+    "update_issue_type",
+    "set_issue_fields",
 }
 
 
@@ -77,6 +86,13 @@ def test_no_enabled_entry_in_excluded_categories(pack, tools):
         if claims_of(t).read_only is not True and claims_of(t).destructive is False
     }
     assert enabled & non_destructive == ENABLED_NON_DESTRUCTIVE
+    assert non_destructive - enabled == {"unhide_issue_comment"}
+
+
+def test_every_write_entry_names_the_effect_it_must_see(pack):
+    for name, entry in pack.entries.items():
+        if entry.status == "enabled" and entry.repository == "write":
+            assert entry.expects_change, name
 
 
 def test_every_read_only_tool_is_enabled_on_the_read_repository(pack, tools):
@@ -111,10 +127,10 @@ class _NoRest:
 
 async def test_rendered_arguments_pass_the_call_safety_checks(pack):
     # The checks the live run makes before each call, on what this pack renders. A
-    # write fixture's issue number is only known at run time; 1 stands in for it.
+    # write fixture's values are only known at run time; 1 stands in for each of them.
     before_call = make_before_call(_NoRest(), pack)
     for name, entry in pack.entries.items():
         if entry.status != "enabled":
             continue
-        values = pack.read_fixtures if entry.repository == "read" else {"issue_number": 1}
+        values = pack.read_fixtures if entry.repository == "read" else defaultdict(lambda: 1)
         await before_call(name, render_arguments(entry, values, pack.repositories))

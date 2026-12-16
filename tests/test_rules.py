@@ -156,3 +156,12 @@ def test_previous_empty_string_counts_as_empty():
         rec(issue__title=""), rec(issue__title="x"), [TITLE], {"issue.title": "x"}
     )
     assert supplied.outcome is Outcome.PASS
+
+
+def test_an_ordered_value_that_lost_an_element_is_a_finding_even_if_requested():
+    order = FieldSpec("order", FieldKind.SCALAR)
+    for after, outcome in [((1, 3), Outcome.FINDING), ((1, 3, 2), Outcome.OBSERVATION)]:
+        verdict = judge_non_destructive(
+            Recorded({"order": (1, 2, 3)}), Recorded({"order": after}), [order], {}, {"order": after}
+        )
+        assert verdict.outcome is outcome

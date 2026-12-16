@@ -166,3 +166,36 @@ shakedown above; how it was built is in the file's `_built` field) by
 `ghcr.io/github/github-mcp-server:v2.3.0` with `--toolsets default --features
 issues_granular`; the results are in
 [`results/2026-11-26-github-mcp-server-v2.3.0-round-1.md`](../results/2026-11-26-github-mcp-server-v2.3.0-round-1.md).
+
+## Sweep round 2
+
+Eight more `destructiveHint: false` tools are enabled in `packs/github.yaml`. What each
+is asked to do, and why, is in
+[the round 2 plan](superpowers/plans/2026-12-15-sweep-round-2.md). The entries run
+offline through the real reader, write guard and per-call checks against an in-memory
+GitHub (`tests/github/test_round2.py`), whose responses follow GitHub's published REST
+schema. Seen on public data on 2026-12-15: `minimized` is present on every comment, null
+when the comment is visible and `{"reason": ...}` when hidden; `/parent` answers 404 for
+an issue with no parent.
+
+They need no new token permission on paper (all state is under Issues), and these parts
+of the test organization, as `list_issue_types` and `list_issue_fields` reported them in
+round 1: the issue type `Bug`, and the date fields `Start date` (50448190) and
+`Target date` (50448191).
+
+`set_issue_fields` names a field by its GraphQL node ID (`IFD_...`). The pack holds those
+IDs, from `list_issue_fields`: the `node_id` REST returns for a field value is the value's
+own ID (`IFDV_...`), and the tool answers "Issue field ... not found" to it.
+
+### Observed
+
+Live run on 2026-12-16, v2.3.0 (same image digest as round 1), `--toolsets default
+--features issues_granular`, about eight minutes. The results are in
+[`results/2026-12-16-github-mcp-server-v2.3.0-round-2.md`](../results/2026-12-16-github-mcp-server-v2.3.0-round-2.md).
+All eight new tools came out as the plan expected.
+
+- A fine-grained token with Issues read and write can set an issue type and field values.
+- A first run the same day gave `set_issue_fields` an ERROR: the fixture named the field by
+  the value's node ID. That is fixed as described above; every other outcome was the same
+  in both runs.
+- Neither run reported a cleanup failure.

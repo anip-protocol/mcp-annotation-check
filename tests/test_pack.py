@@ -11,6 +11,7 @@ from mcp_annotation_check.pack import (
     load_pack,
     pack_warnings,
     render_arguments,
+    requested_values,
     supplied_values,
     validate_pack,
 )
@@ -673,3 +674,42 @@ def test_id_like_name_declared_other_refused(tmp_path, role):
     p = write_pack(tmp_path, f"  t1:\n    arguments: {{issue_number: x}}\n    argument_roles: {{issue_number: {role}}}\n")
     with pytest.raises(PackError, match="t1: argument 'issue_number' looks like an ID"):
         load_pack(p)
+
+
+REQUESTS_ENTRY = """
+  t:
+    arguments: {id: "{fixture.a}", order: x}
+    argument_roles: {id: id, order: other}
+    fields: [{path: order, kind: scalar}, {path: labels, kind: collection}]
+"""
+
+
+def test_requests_render_placeholders_and_lists(tmp_path):
+    p = write_pack(
+        tmp_path,
+        REQUESTS_ENTRY + '    requests: {order: ["{fixture.a}", 2]}\n    fixture_options: {type: Bug}\n',
+        "id_only_write_tools: [t]\n",
+    )
+    pack = load_pack(p)
+    entry = pack.entries["t"]
+    assert requested_values(entry, {"a": 7}, pack.repositories) == {"order": (7, 2)}
+    assert entry.fixture_options == {"type": "Bug"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("    requests: {nope: 1}\n", "is not one of the entry's fields"),
+        ("    requests: {labels: [a]}\n", "is not a scalar field"),
+        ("    requests: {order: 1}\n    supplies: {order: order}\n", "both supplies and requests"),
+        ("    requests: [order]\n", "must be a mapping"),
+        ("    requests: {order: '@someone'}\n", "@mention"),
+        ("    fixture_options: [Bug]\n", "must be a mapping"),
+        ("    expects_change: [nope]\n", "is not one of the entry's fields"),
+        ("    expects_change: order\n", "must be a list"),
+        ("    fixture_options: {body: 'see o/r#1'}\n", "cross-repository"),
+    ],
+)
+def test_bad_requests_and_fixture_options_are_refused(tmp_path, extra, message):
+    with pytest.raises(PackError, match=message):
+        load_pack(write_pack(tmp_path, REQUESTS_ENTRY + extra))

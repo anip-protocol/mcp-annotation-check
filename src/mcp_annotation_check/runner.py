@@ -14,6 +14,9 @@ other: a change against the claim is a FINDING (or OBSERVATION), but with no suc
 change the tool is an ERROR ("call failed; no change observed in ..."), never a PASS.
 A non-destructive check over composite fields (snapshot.COMPOSITE_FIELDS) is UNJUDGED
 unless its plain fields show a FINDING; a FINDING outranks every other outcome.
+A successful call that never changes the fields the entry says it must
+(`expects_change`) is an ERROR too ("no effect observed in ..."), unless another field
+shows a FINDING: the reads may lag, or the server may have ignored the request.
 A failure at any step is an ERROR for that tool only (unless a FINDING was already
 recorded, which stays a FINDING), with two exceptions that stop the run: a refusal
 by `before_call` (the per-call safety check), and a `RestRefused` from the REST
@@ -29,6 +32,7 @@ import dataclasses
 import hashlib
 import importlib.metadata
 import json
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -45,6 +49,7 @@ from mcp_annotation_check.pack import (
     ToolEntry,
     pack_warnings,
     render_arguments,
+    requested_values,
     supplied_values,
     validate_pack,
 )
@@ -297,10 +302,12 @@ class _ToolCheck:
         self.custom_verdict: Callable[..., Verdict] | None = None
         self.fixture: dict[str, Any] = {}
         self.arguments: dict[str, Any] = {}
+        self.requested: dict[str, Any] = {}
         self.verdicts: list[Verdict] = []
         self.calls: list[dict] = []
         self.errors: list[str] = []
         self.call_failed = False
+        self.no_effect: list[str] = []
         self.waited_s = 0.0
         self.refused = False
 
@@ -329,6 +336,7 @@ class _ToolCheck:
                 )
             step = "argument rendering"
             self.arguments = render_arguments(self.entry, self.fixture, self.pack.repositories)
+            self.requested = requested_values(self.entry, self.fixture, self.pack.repositories)
             step = "before-snapshot"
             # Settled too: a read that lags behind fixture creation must not look like
             # a change made by the call.
@@ -336,7 +344,7 @@ class _ToolCheck:
             step = "call"
             await self._call()
             step = "after-snapshot"
-            after = await self._settled()
+            after = await self._settled_after(before)
             step = "judging"
             for check in self.checks:
                 if check is not Check.IDEMPOTENT:
@@ -375,6 +383,22 @@ class _ToolCheck:
             # ERROR, not a PASS. The verdicts stay as evidence.
             outcome = Outcome.ERROR
             self.errors.insert(0, self._no_change_text())
+        if not failed and self.no_effect:
+            self.errors.insert(
+                0, f"call succeeded; no effect observed in {', '.join(self.no_effect)}"
+            )
+            if outcome is not Outcome.FINDING:
+                outcome = Outcome.ERROR
+            # A check of a call that did nothing visible has shown nothing: the report
+            # must not list or count it as a pass.
+            self.verdicts = [
+                dataclasses.replace(
+                    v, outcome=Outcome.UNJUDGED, detail=f"no effect observed; {v.detail}"
+                )
+                if v.outcome is Outcome.PASS
+                else v
+                for v in self.verdicts
+            ]
         return ToolResult(
             tool=self.tool.name,
             description=self.tool.description or "",
@@ -413,6 +437,20 @@ class _ToolCheck:
         recorded, waited = await settle(self._read, self.interval_s, self.timeout_s)
         self.waited_s += waited
         return recorded
+
+    async def _settled_after(self, before: Recorded) -> Recorded:
+        """The settled state after the first call. Two equal reads may both be stale (a
+        tool that writes over GraphQL, read over REST), so keep reading until every
+        `expects_change` field differs from `before`, up to the settle timeout."""
+        start = time.monotonic()
+        while True:
+            after = await self._settled()
+            if self.call_failed:
+                return after
+            changed = diff_fields(before, after, self.snapshot_fields)
+            self.no_effect = [p for p in self.entry.expects_change if p not in changed]
+            if not self.no_effect or time.monotonic() - start >= self.timeout_s:
+                return after
 
     async def _call(self) -> None:
         """Call the tool once. A refusal by before_call propagates; a failed call does not:
@@ -460,7 +498,7 @@ class _ToolCheck:
             composite = [f.path for f in fields if f.path in COMPOSITE_FIELDS]
             plain = [f for f in fields if f.path not in COMPOSITE_FIELDS]
             supplied = supplied_values(self.entry, self.arguments, plain)
-            verdict = judge_non_destructive(before, after, plain, supplied)
+            verdict = judge_non_destructive(before, after, plain, supplied, self.requested)
             if not composite:
                 return verdict
             note = f"not judged yet (composite elements): {', '.join(composite)}"
