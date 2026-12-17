@@ -1,0 +1,23 @@
+# Ledger demo pack: the first call of a fresh server is refused with wait_and_retry.
+# Assumes the mcp-refusal repository is checked out next to this one (../mcp-refusal,
+# https://github.com/anip-protocol/mcp-refusal) and installed into this venv:
+#   uv pip install --python .venv/bin/python -e ../mcp-refusal
+# Local stdio only: no network, no token. Run it from the repository root.
+server: ledger-demo
+version: "0.1"
+launch:
+  kind: local_stdio
+  command: ["{python}", "../mcp-refusal/examples/ledger/server.py", "--state", "{state_file}"]
+  state_file: out/ledger-state.json
+  initial_state: {alice: 5000, bob: 0, dave: 100, closed: [dave]}
+tools:
+  transfer:
+    fixture: ledger
+    refusal_check: true
+    argument_roles: {from_account: other, to_account: other, amount: other}
+    arguments: {from_account: alice, to_account: bob, amount: 100}
+    fields:
+      - {path: state.alice, kind: scalar}
+      - {path: state.bob, kind: scalar}
+      - {path: state.dave, kind: scalar}
+      - {path: state.closed, kind: collection}

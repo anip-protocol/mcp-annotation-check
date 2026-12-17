@@ -19,6 +19,12 @@ from mcp_annotation_check.claims import Check, Claims
 from mcp_annotation_check.snapshot import COMPOSITE_FIELDS, Outcome, Verdict
 
 STATEMENT = "Findings apply to this image and configuration only."
+LOCAL_STATEMENT = "Findings apply to this server and configuration only."
+
+
+def statement(header: "RunHeader") -> str:
+    """A local run has no image: its findings apply to the server it started."""
+    return LOCAL_STATEMENT if header.deployment == "local" else STATEMENT
 WITHHELD = "withheld: see private-findings.md"
 PRIVATE_FLAG = "Report privately to the server's maintainers first."
 NOT_OBSERVED = "Changes outside the compared fields are not observed."
@@ -83,6 +89,14 @@ class RunHeader:
     # the first call. Any problem means no tool was called and no fixture created.
     pack_problems: list[str] = field(default_factory=list)
     pack_warnings: list[str] = field(default_factory=list)
+    # The client extensions the harness advertised (identifiers): "dev.anip/refusal"
+    # exactly when the pack has an enabled entry with refusal_check.
+    advertised_extensions: list[str] = field(default_factory=list)
+    # A local stdio pack's launch command and state file as written in the pack
+    # ({python} and {state_file} unrendered, the path unresolved), so a published report
+    # shows no local paths; None for the others.
+    launch_command: list[str] | None = None
+    launch_state_file: str | None = None
 
 
 def jsonable(value: Any) -> Any:
@@ -121,14 +135,31 @@ def coverage(results: list[ToolResult]) -> dict[str, int]:
 
 
 _VERDICT_KINDS = [Outcome.FINDING, Outcome.OBSERVATION, Outcome.UNJUDGED, Outcome.PASS]
+_REFUSAL_KINDS = [Outcome.FINDING, Outcome.UNJUDGED, Outcome.PASS]
 
 
 def verdict_counts(results: list[ToolResult]) -> dict[str, int]:
-    """Tools with at least one verdict of each kind, whatever their headline outcome."""
-    return {
-        o.value: sum(any(v.outcome is o for v in r.verdicts) for r in results)
+    """Tools with at least one verdict of each kind, whatever their headline outcome.
+
+    The four annotation rows count annotation verdicts only. Refusal verdicts are
+    counted in their own rows ("refusal finding", "refusal pass", "refusal unjudged"),
+    present only when some tool has a refusal verdict, so a refused tool with an
+    annotation claim is not counted as an annotation pass.
+    """
+    counts = {
+        o.value: sum(
+            any(v.outcome is o and v.check is not Check.REFUSAL for v in r.verdicts)
+            for r in results
+        )
         for o in _VERDICT_KINDS
     }
+    if any(v.check is Check.REFUSAL for r in results for v in r.verdicts):
+        for o in _REFUSAL_KINDS:
+            counts[f"refusal {o.value}"] = sum(
+                any(v.outcome is o and v.check is Check.REFUSAL for v in r.verdicts)
+                for r in results
+            )
+    return counts
 
 
 def outcome_reason(r: ToolResult) -> str | None:
@@ -138,7 +169,8 @@ def outcome_reason(r: ToolResult) -> str | None:
     if r.outcome is Outcome.ERROR:
         return r.error
     if r.outcome is Outcome.UNJUDGED:
-        return "; ".join(v.detail for v in r.verdicts if v.outcome is Outcome.UNJUDGED) or None
+        details = "; ".join(v.detail for v in r.verdicts if v.outcome is Outcome.UNJUDGED)
+        return details or r.error
     return None
 
 
@@ -157,7 +189,7 @@ def write_reports(header: RunHeader, results: list[ToolResult], out_dir: Path) -
 
 def _json_report(header: RunHeader, public: list[ToolResult], withheld: int) -> str:
     data = {
-        "statement": STATEMENT,
+        "statement": statement(header),
         "publish_blocked": withheld > 0,
         "publish_notice": PUBLISH_BLOCKED if withheld else None,
         "header": jsonable(header),
@@ -176,7 +208,7 @@ def _markdown_report(header: RunHeader, public: list[ToolResult], withheld: int)
     lines = ["# MCP annotation check report", ""]
     if withheld:
         lines += [f"> **{PUBLISH_BLOCKED}**", ""]
-    lines += [STATEMENT, "", "## Run", ""]
+    lines += [statement(header), "", "## Run", ""]
     lines += _header_table(header)
     lines += _validation_section(header)
     lines += ["", "## Coverage", "", "| Outcome | Tools |", "|---|---|"]
@@ -217,7 +249,7 @@ def _private_report(header: RunHeader, private: list[ToolResult]) -> str:
         "Read-only violations. Clients may skip asking for confirmation because of this hint.",
         f"{PRIVATE_FLAG} Do not paste this file anywhere public.",
         "",
-        STATEMENT,
+        statement(header),
         "",
         "## Run",
         "",
@@ -248,7 +280,13 @@ def _header_table(h: RunHeader) -> list[str]:
         ("tools/list", f"{len(h.tools_list)} tools, sha256 `{h.tools_list_sha256}`"),
         ("Read-only comparison set", ", ".join(h.standard_read_only_fields) or "none"),
         ("No-target tools", ", ".join(h.no_target_tools) or "none"),
+        ("Advertised extensions", ", ".join(h.advertised_extensions) or "none"),
     ]
+    if h.launch_command is not None:
+        # As the pack's list, so the unrendered placeholders read as written.
+        rows.insert(4, ("Launch command", json.dumps(h.launch_command)))
+    if h.launch_state_file is not None:
+        rows.insert(5, ("State file", h.launch_state_file))
     return ["| Field | Value |", "|---|---|"] + [
         f"| {name} | {_cell(value)} |" for name, value in rows
     ]

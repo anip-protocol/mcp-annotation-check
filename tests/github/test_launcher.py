@@ -221,8 +221,9 @@ def test_run_success_path_passes_secrets_closes_rest_and_keeps_token_off_args(
             seen["closed"] = True
 
     class FakeClient:
-        def __init__(self, params):
+        def __init__(self, params, extensions=None):
             seen["params"] = params
+            seen["extensions"] = extensions
 
         async def __aenter__(self):
             return self
@@ -255,6 +256,7 @@ def test_run_success_path_passes_secrets_closes_rest_and_keeps_token_off_args(
     assert params.command == "docker"
     assert all(TOKEN not in a for a in params.args)
     assert seen["written"] == tmp_path
+    assert seen["extensions"] == []  # the fake pack has no refusal_check entry
     captured = capsys.readouterr()
     assert TOKEN not in captured.out + captured.err
 
@@ -376,7 +378,11 @@ def test_run_exits_2_when_the_rest_guard_refuses_a_fixture_write(monkeypatch, tm
 
     monkeypatch.setattr(cli, "GitHubRest", MockedRest)
     monkeypatch.setattr(cli, "GitHubReader", WritingReader)
-    monkeypatch.setattr(cli, "Client", lambda params: Client(build_fake_server(store)))
+    monkeypatch.setattr(
+        cli,
+        "Client",
+        lambda params, extensions: Client(build_fake_server(store), extensions=extensions),
+    )
     monkeypatch.setattr(cli, "preflight", _passing_preflight)
     monkeypatch.setattr(cli, "image_digest", lambda image: "img@sha256:abc")
     monkeypatch.setattr(cli, "make_before_call", lambda rest, pack: no_check)
@@ -416,3 +422,50 @@ def test_docker_subprocesses_get_no_token(monkeypatch):
         assert ENV not in env and TOKEN not in env.values()
         assert "UNRELATED" not in env
         assert env["DOCKER_HOST"] == "unix:///x.sock" and "PATH" in env
+
+
+def test_run_advertises_the_refusal_extension_when_the_pack_uses_it(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from mcp_annotation_check.refusal import ADVERTISE
+
+    monkeypatch.setenv(ENV, TOKEN)
+    text = Path("packs/fake.yaml").read_text()
+    marker = "  get_issue:\n"
+    assert marker in text
+    pack = tmp_path / "pack.yaml"
+    pack.write_text(text.replace(marker, marker + "    refusal_check: true\n", 1))
+    seen: dict = {}
+
+    class FakeRest:
+        def __init__(self, token, transport=None, write_repositories=None):
+            pass
+
+        async def aclose(self):
+            pass
+
+    class FakeClient:
+        def __init__(self, params, extensions=None):
+            seen["extensions"] = extensions
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def fake_run(client, reader, pack, context, before_call=None, **kwargs):
+        fields = dataclasses.fields(RunHeader)
+        required = [f for f in fields if f.default_factory is dataclasses.MISSING]
+        return RunHeader(**{f.name: None for f in required}), []
+
+    monkeypatch.setattr(cli, "GitHubRest", FakeRest)
+    monkeypatch.setattr(cli, "Client", FakeClient)
+    monkeypatch.setattr(cli, "preflight", _passing_preflight)
+    monkeypatch.setattr(cli, "image_digest", lambda image: "img@sha256:abc")
+    monkeypatch.setattr(cli, "run", fake_run)
+    monkeypatch.setattr(cli, "write_reports", lambda h, r, out: None)
+    args = _run_args(tmp_path)
+    args[args.index("packs/fake.yaml")] = str(pack)
+    assert cli.main(args) == 0
+    assert seen["extensions"] == [ADVERTISE]

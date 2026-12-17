@@ -167,6 +167,25 @@ shakedown above; how it was built is in the file's `_built` field) by
 issues_granular`; the results are in
 [`results/2026-11-26-github-mcp-server-v2.3.0-round-1.md`](../results/2026-11-26-github-mcp-server-v2.3.0-round-1.md).
 
+## Ledger demo
+
+Run on 2026-11-26, local stdio, no network, no token, against the `mcp-refusal` ledger
+demo (`examples/ledger/server.py`, branch `feat/refusal-v0.1`) installed with
+`uv pip install --python .venv/bin/python -e ../mcp-refusal`. Each command was
+`mcp-annotation-check run --pack packs/ledger-<name>.yaml --out out/ledger-<name>`. In
+all three, `transfer` (`readOnlyHint: false, destructiveHint: true`) was PASS with one
+`refusal` verdict: "no change observed in state.alice, state.bob, state.dave,
+state.closed". The client advertised `dev.anip/refusal`.
+
+| Pack | Arguments | Refusal seen | Outcome |
+|---|---|---|---|
+| `ledger-rate-limit.yaml` | alice to bob, 100 | `rate_limited`, `wait_and_retry`, `retryAfter: 2` | transfer: PASS |
+| `ledger-approval.yaml` | alice to bob, 2000 | `approval_required`, `request_approval` | transfer: PASS |
+| `ledger-closed.yaml` | dave to bob, 10 | `account_closed`, `contact_service_owner` | transfer: PASS |
+
+Run again on 2026-12-15 with the round 2 rules merged in, against `mcp-refusal` `main`
+(0bc7353): the same three results.
+
 ## Sweep round 2
 
 Eight more `destructiveHint: false` tools are enabled in `packs/github.yaml`. What each

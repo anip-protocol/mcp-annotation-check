@@ -117,6 +117,33 @@ mcp-annotation-check run --pack packs/github.yaml \
 
 After each call the harness polls until the observed state stops changing. `--settle-interval` and `--settle-timeout` control that polling.
 
+## Refusal check
+
+A tool that refuses a call (an error result with a [`dev.anip/refusal`](#refusals) object in `_meta`) asserts it made no change. The harness detects a refusal on every call, whatever the pack says, and compares the fields before and after it, reporting a `refusal` verdict (PASS, or FINDING if state changed). Set `refusal_check: true` on a pack entry for a tool that makes no annotation claim: the harness then calls it anyway and judges it by its refusal.
+
+Run only local packs you trust: a local pack names a command to run.
+
+A local pack starts the server itself over stdio instead of using Docker, and needs no token and no network. Its `launch` block names the command, a state file the server reads and writes, and the state to write there before each tool (`{python}` is this interpreter, `{state_file}` the resolved state file; entries need `fixture:` to have the state reset first). Fields are read as `state.<key>`. Local packs allow only the `other` and `content` roles.
+
+```yaml
+launch:
+  kind: local_stdio
+  command: ["{python}", "../mcp-refusal/examples/ledger/server.py", "--state", "{state_file}"]
+  state_file: out/ledger-state.json
+  initial_state: {alice: 5000, bob: 0, dave: 100, closed: [dave]}
+```
+
+The ledger demo lives in the [`mcp-refusal`](https://github.com/anip-protocol/mcp-refusal) repository; check it out next to this one. Install it into this venv (a dev step, not a dependency), then, from the repository root, run the three packs, one per refusal the demo can give:
+
+```
+uv pip install --python .venv/bin/python -e ../mcp-refusal
+mcp-annotation-check run --pack packs/ledger-rate-limit.yaml --out out/ledger-rate-limit
+mcp-annotation-check run --pack packs/ledger-approval.yaml --out out/ledger-approval
+mcp-annotation-check run --pack packs/ledger-closed.yaml --out out/ledger-closed
+```
+
+Each should report `transfer` as PASS with one `refusal` verdict. The recorded runs are in [docs/verification.md](docs/verification.md#ledger-demo).
+
 ## Pack format
 
 A pack is a YAML file describing one server's tools; the full key list is in the docstring of `src/mcp_annotation_check/pack.py`, and `packs/fake.yaml` is a small example. Each enabled tool entry declares the role of every argument in the tool's input schema under `argument_roles`:
@@ -160,6 +187,15 @@ An enabled entry must name a repository through an `owner`, `repository`, `full_
 no_target_tools: [get_me, search_issues]
 ```
 
+An entry may set `refusal_check: true` (default `false`; it must be `true` or `false`) for a tool expected to refuse: to return an error result carrying a [`dev.anip/refusal`](#refusals) object in `_meta`. Such an entry is judged even if the tool makes no explicit claim, comparing its `fields` (together with the fields its annotation checks compare, if it has any). When any enabled entry sets it, the harness's client advertises the `dev.anip/refusal` extension (revision `0.1`); otherwise it advertises none, and the report header records which (`advertised_extensions`).
+
+```yaml
+tools:
+  transfer:
+    refusal_check: true
+    fields: [{path: state.alice, kind: scalar}, {path: state.bob, kind: scalar}]
+```
+
 Before the first call, the harness checks the pack against the server's `tools/list`: every enabled tool exists, every input-schema property has a role, every role names a real property, owner and repository values are the placeholders above, and the rules for the two lists hold (an ID-only tool has an ID argument; a no-target tool has only `content` and `other` arguments, is not also ID-only, and has an enabled entry). Problems are listed under "Pack validation" in the report header (`pack_problems` in `report.json`) and on stderr; every enabled tool is then SKIPPED with "pack validation failed: <n> problem(s)". Warnings do not stop the run: a property whose name looks like an owner or repository (such as `target_owner` or `org`) but is declared `content`, `other` or `id` is listed as a warning (`pack_warnings`) for a human to check.
 
 ## How to read a report
@@ -173,15 +209,24 @@ Each tool gets one outcome (the most severe of its checks, in this order: FINDIN
 - **OBSERVATION**: a weaker case, worth a human look. A non-destructive tool overwrote a single value with a value the caller supplied, or with the one value the pack says the call asks for (the verdict says which).
 - **SKIPPED**: no check ran, with the reason (for example "no pack entry yet" for a tool the server lists that the pack does not mention).
 - **ERROR**: the harness could not reach a verdict (a failed REST call with its HTTP status, state that did not settle within the timeout, a pack entry naming a tool the server does not list), or a call failed and no change counting against the claim was observed ("call failed; no change observed in ...", with the call's error; the checks are kept as evidence). A failed call that changed nothing has not shown the claim true. An ERROR is not a pass.
-- **UNJUDGED**: the harness cannot judge this field yet, which is not a failed call. A non-destructive check over a field whose elements are whole objects (an issue's comments, a repository's refs, issues or labels) judges the other fields as usual. If those show a finding, the result is FINDING (the detail names the composite fields it did not judge). Otherwise it is UNJUDGED, naming them: editing one object in place would look like a loss. Read-only and idempotent checks still compare these fields. The coverage table counts UNJUDGED separately.
+- **UNJUDGED**: the harness cannot judge this field yet, or the server refused the call (see [Refusals](#refusals)), which is not a failed call. A non-destructive check over a field whose elements are whole objects (an issue's comments, a repository's refs, issues or labels) judges the other fields as usual. If those show a finding, the result is FINDING (the detail names the composite fields it did not judge). Otherwise it is UNJUDGED, naming them: editing one object in place would look like a loss. Read-only and idempotent checks still compare these fields. The coverage table counts UNJUDGED separately.
 
-The coverage table counts each tool once, under its headline outcome. A second table, "Tools with at least one verdict of each kind" (`verdict_counts` in report.json), counts every tool under each kind of verdict it has, so a tool whose headline is UNJUDGED but which also has an OBSERVATION shows up in both rows. It covers public tools only.
+### Refusals
+
+A server that supports the [`dev.anip/refusal`](https://github.com/anip-protocol/mcp-refusal/blob/main/spec/refusal.md) extension answers a call it will not perform with an error result carrying a refusal object in `_meta` under `dev.anip/refusal`. Attaching one asserts the tool made no change, so the harness checks that claim with a `refusal` verdict, quoting "A server that attaches a dev.anip/refusal object asserts the tool made no change." The harness only looks for an object at that key; it does not validate its contents (a key holding anything else, such as a string, is an ordinary failed call).
+
+- The `refusal` verdict compares the before/after snapshots of the refused call over the fields the tool's checks compare; with `refusal_check: true`, the entry's own `fields` are compared too. Any change is a FINDING ("refusal changed state: ..."), otherwise PASS ("no change observed in ..."); with no fields to compare it is UNJUDGED. For an idempotent check, a refused first call is not repeated; if only the second call is refused, the verdict compares the state before and after that second call.
+- A refused call is not a failed call, so it is not an ERROR. But it never ran, so every annotation check that depends on it is UNJUDGED (`idempotent` if either of its two calls was refused), "call refused; claim not exercised", never PASS. A tool with an annotation claim and a clean refusal therefore has the headline UNJUDGED; a tool judged only for `refusal_check` has PASS or FINDING, or UNJUDGED when no refusal object came back or there is nothing to compare, or ERROR when the call failed without a refusal object.
+- A refusal that changed the read-only comparison set of a tool claiming `readOnlyHint: true` is a read-only violation, and private like any other.
+- Refusal objects are detected on every call, whatever the pack says. An entry with `refusal_check: true` whose call returned no refusal object gets "no refusal object returned" in its error, and is UNJUDGED if it has no other verdict.
+
+The coverage table counts each tool once, under its headline outcome. A second table, "Tools with at least one verdict of each kind" (`verdict_counts` in report.json), counts every tool under each kind of verdict it has, so a tool whose headline is UNJUDGED but which also has an OBSERVATION shows up in both rows. The four rows count annotation verdicts only; refusal verdicts get their own rows ("refusal finding", "refusal pass", "refusal unjudged"), shown when any tool has one, so a refused tool with an annotation claim is not counted as an annotation pass. It covers public tools only.
 
 "No change observed in ..." describes the fields and scope the harness compared, not proof that nothing changed. Changes outside the compared fields are not observed.
 
 Read-only violations are private. They appear only in `private-findings.md`; the public `report.md` and `report.json` do not name the tool or show its evidence, and say only how many results were withheld. The header still lists every tool the server offers, so the withheld tool can be inferred by elimination: whenever anything is withheld, both public files carry this banner: "Do not publish this report until every withheld finding is fixed by the server's maintainers or 90 days have passed since it was reported to them privately, whichever comes first. A reader can infer the withheld tool from this report (the full tools/list is in the header). Findings that are already public may be posted separately." (`"publish_blocked": true` and `"publish_notice"` in `report.json`).
 
-The report header records the server info, image and digest, toolsets and features, pack version and date. **Findings apply only to the image and configuration in the report header.**
+The report header records the server info, image and digest, toolsets and features, pack version, date, and the client extensions the harness advertised. For a local pack it records the launch command, as written in the pack, instead of an image. **Findings apply only to the server (image or launch command) and configuration in the report header.**
 
 ## Review rule
 

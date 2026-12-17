@@ -26,6 +26,19 @@ every remaining tool is SKIPPED with "run stopped after a safety refusal on <too
 the refused tool is still cleaned up, and the results are still returned so the
 reports can be written. Any exception from `before_call` counts as a refusal, since
 a safety check that fails to run has not passed.
+
+The `dev.anip/refusal` extension (refusal.py) is a different kind of refusal: the
+server's. A call whose error result carries a refusal object in `_meta` (a dict at
+the key, read from the raw result, never the redacted record) is not a failed call:
+it is judged by the refusal rule (`rules.judge_refusal`) over the before/after
+snapshots of that call, comparing the fields the tool's checks compare (the entry's
+`fields` when there are none, UNJUDGED when that is empty too), and any change is a
+FINDING. The call never ran, so every annotation check judged on it (both calls for
+the idempotent check) is UNJUDGED ("call refused; claim not exercised"), never a
+PASS. Refusal objects are detected whatever the pack says; an enabled entry with
+`refusal_check` is also judged with no explicit claim, and a call of it that returns
+no refusal object adds "no refusal object returned" to its error (UNJUDGED when that
+leaves it with no verdict).
 """
 
 import dataclasses
@@ -55,12 +68,14 @@ from mcp_annotation_check.pack import (
 )
 from mcp_annotation_check.reader import StateReader
 from mcp_annotation_check.redact import redact
+from mcp_annotation_check.refusal import refusal_of
 from mcp_annotation_check.report import RunHeader, ToolResult
 from mcp_annotation_check.rules import (
     diff_fields,
     judge_idempotent,
     judge_non_destructive,
     judge_read_only,
+    judge_refusal,
 )
 from mcp_annotation_check.settle import SettleTimeout, settle
 from mcp_annotation_check.snapshot import (
@@ -89,6 +104,10 @@ _SEVERITY = {
     Outcome.ERROR: 4,
     Outcome.FINDING: 5,
 }
+
+
+NOT_EXERCISED = "call refused; claim not exercised"
+NO_REFUSAL = "no refusal object returned"
 
 
 class _HarnessError(Exception):
@@ -188,6 +207,8 @@ def _header(
 ) -> RunHeader:
     tools_list = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in listed]
     info = client.server_info
+    # What the client actually advertised (cli.py builds it from the pack).
+    extensions = getattr(client, "extensions", None) or []
     return RunHeader(
         server_info=info.model_dump(mode="json", by_alias=True, exclude_none=True) if info else {},
         protocol_version=client.protocol_version,
@@ -206,12 +227,17 @@ def _header(
         no_target_tools=list(pack.no_target_tools),
         pack_problems=problems,
         pack_warnings=warnings,
+        advertised_extensions=[e.identifier for e in extensions],
+        launch_command=context.get("launch_command"),
+        launch_state_file=context.get("launch_state_file"),
     )
 
 
 def _skip_reason(entry: ToolEntry | None, checks: list[Check]) -> str | None:
-    """Why a listed tool is not judged, or None if it is."""
-    if not checks:
+    """Why a listed tool is not judged, or None if it is. An enabled entry with
+    `refusal_check` is judged even with no explicit claim."""
+    refusal_check = entry is not None and entry.status == "enabled" and entry.refusal_check
+    if not checks and not refusal_check:
         return "no explicit claim"
     if entry is None:
         return "no pack entry yet"
@@ -298,7 +324,14 @@ class _ToolCheck:
             c: pack.standard_read_only_fields if c is Check.READ_ONLY else entry.fields
             for c in checks
         }
-        self.snapshot_fields = _union(self.fields.values())
+        # The refusal rule compares what the checks compare, or the entry's fields
+        # for an entry judged only for its refusal_check. An entry with refusal_check
+        # also compares its own fields, whatever its claims compare.
+        compared = _union(self.fields.values())
+        self.refusal_fields = (
+            _union([compared, entry.fields]) if entry.refusal_check else compared or list(entry.fields)
+        )
+        self.snapshot_fields = self.refusal_fields
         self.custom_verdict: Callable[..., Verdict] | None = None
         self.fixture: dict[str, Any] = {}
         self.arguments: dict[str, Any] = {}
@@ -307,6 +340,8 @@ class _ToolCheck:
         self.calls: list[dict] = []
         self.errors: list[str] = []
         self.call_failed = False
+        # Calls that returned no refusal object (for an entry with refusal_check).
+        self.unrefused_calls = 0
         self.no_effect: list[str] = []
         self.waited_s = 0.0
         self.refused = False
@@ -335,27 +370,48 @@ class _ToolCheck:
                     "repository", self.pack.repositories[self.entry.repository]
                 )
             step = "argument rendering"
-            self.arguments = render_arguments(self.entry, self.fixture, self.pack.repositories)
-            self.requested = requested_values(self.entry, self.fixture, self.pack.repositories)
+            local = self.pack.launch is not None
+            self.arguments = render_arguments(
+                self.entry, self.fixture, self.pack.repositories, local=local
+            )
+            self.requested = requested_values(
+                self.entry, self.fixture, self.pack.repositories, local=local
+            )
             step = "before-snapshot"
             # Settled too: a read that lags behind fixture creation must not look like
             # a change made by the call.
             before = await self._settled()
             step = "call"
-            await self._call()
+            refused = await self._call()
             step = "after-snapshot"
-            after = await self._settled_after(before)
+            after = await self._settled_after(before, refused)
             step = "judging"
             for check in self.checks:
                 if check is not Check.IDEMPOTENT:
-                    self.verdicts.append(self._judge(check, before, after))
-            if Check.IDEMPOTENT in self.checks:
+                    # A refused call never ran: its claims are not judged at all.
+                    self.verdicts.append(
+                        _not_exercised(check) if refused else self._judge(check, before, after)
+                    )
+            if refused:
+                self.verdicts.append(self._judge_refusal(before, after))
+            if Check.IDEMPOTENT in self.checks and refused:
+                # Unjudged whatever the second call would do: a rate-limited server
+                # could perform it, so it is not made.
+                self.verdicts.append(_not_exercised(Check.IDEMPOTENT))
+            elif Check.IDEMPOTENT in self.checks:
                 step = "second call"
-                await self._call()
+                refused_second = await self._call()
                 step = "second after-snapshot"
                 after_second = await self._settled()
                 step = "judging"
-                self.verdicts.append(self._judge(Check.IDEMPOTENT, after, after_second))
+                # The first call was not refused here; a refused second call leaves it unexercised.
+                self.verdicts.append(
+                    _not_exercised(Check.IDEMPOTENT)
+                    if refused_second
+                    else self._judge(Check.IDEMPOTENT, after, after_second)
+                )
+                if refused_second:
+                    self.verdicts.append(self._judge_refusal(after, after_second))
         except Exception as e:
             failed = True
             # The REST write guard refusing a fixture write is a safety refusal too.
@@ -369,11 +425,16 @@ class _ToolCheck:
                     if isinstance(e, RestRefused):
                         failed = self.refused = True
                     self.errors.append(self._redact(f"cleanup failed: {type(e).__name__}: {e}"))
+        if self.entry.refusal_check and self.unrefused_calls:
+            self.errors.append(NO_REFUSAL)
         if failed:
             # A FINDING already recorded outranks the later failure (Amendment 1); the
             # error text stays on the result either way.
             found = any(v.outcome is Outcome.FINDING for v in self.verdicts)
             outcome = Outcome.FINDING if found else Outcome.ERROR
+        elif not self.verdicts and self.entry.refusal_check and self.unrefused_calls:
+            # Judged only for its refusal_check, and nothing was refused to judge.
+            outcome = Outcome.UNJUDGED
         else:
             outcome = _most_severe(self.verdicts)
         if not failed and self.call_failed and not any(
@@ -410,17 +471,40 @@ class _ToolCheck:
             calls=self.calls,
             waited_s=self.waited_s,
             custom=self.entry.custom_reason if self.entry.custom_verdict else None,
-            private=any(
-                v.check is Check.READ_ONLY and v.outcome is Outcome.FINDING for v in self.verdicts
-            ),
+            private=self._private(),
+        )
+
+    def _private(self) -> bool:
+        """A read-only violation, including a refusal that changed the read-only
+        comparison set of a tool claiming readOnlyHint (its read-only verdict is
+        UNJUDGED, but the change it would have found is the same)."""
+        return any(
+            v.outcome is Outcome.FINDING
+            and (
+                v.check is Check.READ_ONLY
+                or (v.check is Check.REFUSAL and Check.READ_ONLY in self.checks)
+            )
+            for v in self.verdicts
         )
 
     def _redact(self, text: str) -> str:
         return redact(text, self.secrets)
 
+    def _redact_json(self, value: Any) -> Any:
+        """`value` with every string (keys and values) redacted; the shape is kept, so the
+        result is still a dict. The record is redacted: later refusal detection must use
+        the raw `result.meta`, not this record, for its dict check."""
+        if isinstance(value, dict):
+            return {self._redact(str(k)): self._redact_json(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._redact_json(v) for v in value]
+        if isinstance(value, str):
+            return self._redact(value)
+        return value
+
     def _no_change_text(self) -> str:
         """What the verdicts of a failed call observed, for its ERROR text."""
-        compared = _union(self.fields[v.check] for v in self.verdicts)
+        compared = _union(self.fields.get(v.check, self.refusal_fields) for v in self.verdicts)
         differing = [f.path for f in compared if any(f.path in v.diff for v in self.verdicts)]
         unchanged = [f.path for f in compared if f.path not in differing]
         text = "call failed"
@@ -438,23 +522,27 @@ class _ToolCheck:
         self.waited_s += waited
         return recorded
 
-    async def _settled_after(self, before: Recorded) -> Recorded:
+    async def _settled_after(self, before: Recorded, refused: bool) -> Recorded:
         """The settled state after the first call. Two equal reads may both be stale (a
         tool that writes over GraphQL, read over REST), so keep reading until every
-        `expects_change` field differs from `before`, up to the settle timeout."""
+        `expects_change` field differs from `before`, up to the settle timeout. A refused
+        or failed call is not expected to change anything."""
         start = time.monotonic()
         while True:
             after = await self._settled()
-            if self.call_failed:
+            if refused or self.call_failed:
                 return after
             changed = diff_fields(before, after, self.snapshot_fields)
             self.no_effect = [p for p in self.entry.expects_change if p not in changed]
             if not self.no_effect or time.monotonic() - start >= self.timeout_s:
                 return after
 
-    async def _call(self) -> None:
-        """Call the tool once. A refusal by before_call propagates; a failed call does not:
-        it is recorded, and the after-snapshot is still taken and judged."""
+    async def _call(self) -> bool:
+        """Call the tool once; True if the server refused it (a dev.anip/refusal object).
+
+        A refusal by before_call propagates; a failed call does not: it is recorded, and
+        the after-snapshot is still taken and judged. A refused call is recorded but is
+        not a failed call."""
         name, arguments = self.tool.name, self.arguments
         if self.before_call is not None:
             try:
@@ -466,19 +554,49 @@ class _ToolCheck:
         except Exception as e:
             text = self._redact(f"{type(e).__name__}: {e}")
             self.calls.append(
-                {"tool": name, "arguments": arguments, "is_error": True, "content": text}
+                {
+                    "tool": name,
+                    "arguments": arguments,
+                    "is_error": True,
+                    "content": text,
+                    "meta": {},
+                }
             )
             self.errors.append(f"call raised {text}")
             self.call_failed = True
-            return
+            self.unrefused_calls += 1
+            return False
         text = self._redact(_content_text(result.content))
         is_error = bool(result.is_error)
+        # From the raw result: the record's meta below is redacted.
+        refused = refusal_of(is_error, result.meta) is not None
         self.calls.append(
-            {"tool": name, "arguments": arguments, "is_error": is_error, "content": text}
+            {
+                "tool": name,
+                "arguments": arguments,
+                "is_error": is_error,
+                "content": text,
+                "meta": self._redact_json(result.meta or {}),
+            }
         )
+        if refused:
+            return True
+        self.unrefused_calls += 1
         if is_error:
             self.errors.append(f"tool returned an error: {text}")
             self.call_failed = True
+        return False
+
+    def _judge_refusal(self, before: Recorded, after: Recorded) -> Verdict:
+        if not self.refusal_fields:
+            # Nothing compared would be a PASS that observed nothing.
+            return Verdict(
+                Check.REFUSAL,
+                Outcome.UNJUDGED,
+                "no fields to compare",
+                schema_text=SCHEMA_TEXT[Check.REFUSAL],
+            )
+        return judge_refusal(before, after, self.refusal_fields)
 
     def _judge(self, check: Check, before: Recorded, after: Recorded) -> Verdict:
         fields = self.fields[check]
@@ -517,6 +635,11 @@ class _ToolCheck:
                 diff,
             )
         return judge_idempotent(before, after, fields)
+
+
+def _not_exercised(check: Check) -> Verdict:
+    """The verdict of an annotation check judged on a refused call."""
+    return Verdict(check, Outcome.UNJUDGED, NOT_EXERCISED, schema_text=SCHEMA_TEXT[check])
 
 
 def _lookup(registry: dict[str, Any], key: str, name: str | None) -> Any:

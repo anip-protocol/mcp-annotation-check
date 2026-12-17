@@ -10,6 +10,8 @@ class Check(StrEnum):
     READ_ONLY = "read_only"
     NON_DESTRUCTIVE = "non_destructive"
     IDEMPOTENT = "idempotent"
+    # Not an annotation: the dev.anip/refusal extension's claim (see refusal.py).
+    REFUSAL = "refusal"
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,9 @@ SCHEMA_TEXT: dict[Check, str] = {
     Check.IDEMPOTENT: (
         "If true, calling the tool repeatedly with the same arguments "
         "will have no additional effect on its environment."
+    ),
+    Check.REFUSAL: (
+        "A server that attaches a dev.anip/refusal object asserts the tool made no change."
     ),
 }
 
